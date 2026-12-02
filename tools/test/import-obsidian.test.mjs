@@ -72,9 +72,13 @@ const planned = (title, id, more = {}) => ({
 // that the path is free, and decides what the write does.
 const makeVault = (notes = {}, config = null) => {
   const files = new Map(Object.entries(notes));
+  const indexed = new Set(files.keys());
   const listeners = new Set();
-  const emit = (event, ...args) => {
-    for (const listener of [...listeners]) if (listener.event === event) listener.run(...args);
+  const emit = (event, file, oldPath) => {
+    if (event === 'rename') indexed.delete(oldPath);
+    indexed.add(file.path);
+    for (const listener of [...listeners])
+      if (listener.event === event) listener.run(file, oldPath);
   };
   const product = (file) =>
     file === 'Colophon/config.json' && config !== null
@@ -87,6 +91,8 @@ const makeVault = (notes = {}, config = null) => {
     listeners,
     faults: {},
     creates: [],
+    getMarkdownFiles: () =>
+      [...indexed].filter((file) => file.endsWith('.md')).map((path) => ({ path })),
     adapter: {
       read: async (file) => {
         if (file.startsWith('Colophon/')) return product(file);
@@ -108,15 +114,16 @@ const makeVault = (notes = {}, config = null) => {
               .map((name) => `${folder}/${name}`),
             folders: [],
           };
-        const inside = [...files.keys()].filter((file) => file.startsWith(`${folder}/`));
-        const direct = (file) => !file.slice(folder.length + 1).includes('/');
+        const prefix = folder ? `${folder}/` : '';
+        const inside = [...files.keys()].filter((file) => file.startsWith(prefix));
+        const direct = (file) => !file.slice(prefix.length).includes('/');
         return {
           files: inside.filter(direct),
           folders: [
             ...new Set(
               inside
                 .filter((file) => !direct(file))
-                .map((file) => `${folder}/${file.slice(folder.length + 1).split('/')[0]}`),
+                .map((file) => prefix + file.slice(prefix.length).split('/')[0]),
             ),
           ],
         };
@@ -181,6 +188,9 @@ const preview = async (engine, text) => {
 };
 const library = (vault) =>
   Object.fromEntries([...vault.files].filter(([file]) => file.startsWith(`${LIBRARY}/`)).sort());
+const createAllDuplicates = (session) => {
+  for (const id of session.plan.duplicates.keys()) session.chooseDuplicate(id, 'create');
+};
 
 const { settings } = loadSettings();
 const english = loadLocale('en');
@@ -296,7 +306,7 @@ const EXISTING = {
     '---\ntype: book\nstorygraph_id: B003WEAI4E # the Kindle one\n---\n\nMy thoughts.\n',
 };
 
-test('the import page and the command line plan and write the same notes', async (t) => {
+test('the import page and the command line write the same notes when all editions are selected', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-obsidian-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const text = csvOf(RICH);
@@ -338,6 +348,8 @@ test('the import page and the command line plan and write the same notes', async
     ],
   );
 
+  assert.equal(plan.duplicates.size, 2);
+  createAllDuplicates(session);
   assert.equal(await session.confirm(), 'done');
   const fromCli = {};
   const walk = (folder) => {
@@ -409,7 +421,9 @@ test('the import page and the command line plan and write the same notes', async
 test('a second import creates nothing, also after a rename and manual edits', async () => {
   const text = csvOf(RICH);
   const vault = makeVault(EXISTING);
-  assert.equal(await (await preview(makeEngine(vault), text)).confirm(), 'done');
+  const first = await preview(makeEngine(vault), text);
+  createAllDuplicates(first);
+  assert.equal(await first.confirm(), 'done');
 
   const from = `${LIBRARY}/Through the Looking-Glass.md`;
   vault.rename(from, `${LIBRARY}/Shelf/Alice, part two.md`);
@@ -807,7 +821,7 @@ const previewGoodreads = async (engine, text, options) => {
   return session;
 };
 const GR_EXISTING = {
-  // The reader's own note: same title, no Goodreads id. It is never touched or matched.
+  // The reader's own note: same title, no Goodreads id. It is never touched.
   [`${LIBRARY}/walden.md`]: '---\ntype: book\ntitle: Walden\nisbn: "0143039431"\n---\n\nMine.\n',
   // A StoryGraph import of the same book: same ISBN, other service. Not a Goodreads import.
   [`${LIBRARY}/From StoryGraph.md`]:
@@ -816,7 +830,7 @@ const GR_EXISTING = {
   [`${LIBRARY}/Read/My Moby.md`]: "---\ntype: book\ngoodreads_id: '1004' # mine\n---\n\nNotes.\n",
 };
 
-test('Goodreads: the import page and the command line write the same notes', async (t) => {
+test('Goodreads: the import page and the command line write the same notes when all editions are selected', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-goodreads-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const text = grCsv([...GR_ROWS, ...AWKWARD]);
@@ -866,6 +880,8 @@ test('Goodreads: the import page and the command line write the same notes', asy
     { encoding: 'utf8' },
   );
   assert.equal(cli.status, 0, cli.stderr);
+  assert.equal(plan.duplicates.size, 2);
+  createAllDuplicates(session);
   assert.equal(await session.confirm(), 'done');
   const fromCli = {};
   const walk = (folder) => {
@@ -880,7 +896,7 @@ test('Goodreads: the import page and the command line write the same notes', asy
   assert.equal(engine.shared.last.created.length, plan.fresh.length);
   assert.equal(engine.shared.last.service, 'Goodreads');
 
-  // Existing notes are as they were; the same title and ISBN of another note do not count.
+  // The selected editions have new files; existing notes keep their original bytes.
   for (const [file, content] of Object.entries(GR_EXISTING))
     assert.equal(vault.files.get(file), content);
   const walden = vault.files.get(`${LIBRARY}/Walden (Henry David Thoreau).md`);
@@ -1123,3 +1139,189 @@ test('Goodreads: a failure after some notes, then the next import finishes the j
   assert.deepEqual(ids.toSorted(), ['1001', '1002', '1003', '1004', '1005']);
   assert.equal(new Set(vault.creates).size, vault.creates.length - 1, 'only the failed path twice');
 });
+
+// ---- ISBN warnings ---------------------------------------------------------------------------
+
+for (const service of ['storygraph', 'goodreads']) {
+  const openPreview = (engine, books) =>
+    service === 'storygraph'
+      ? preview(engine, csvOf(books.map(([title, isbn]) => planned(title, isbn))))
+      : previewGoodreads(
+          engine,
+          grCsv(
+            books.map(([title, isbn], i) =>
+              grRow({
+                'Book Id': String(5001 + i),
+                Title: title,
+                Author: 'Jane Austen',
+                'Exclusive Shelf': 'to-read',
+                [isbn.length === 10 ? 'ISBN' : 'ISBN13']: isbn,
+              }),
+            ),
+          ),
+        );
+
+  test(`${service}: ISBN warnings list every matching book and respect both choices`, async () => {
+    const manual = `${LIBRARY}/Walden.md`;
+    const other = 'Archive/From another service.md';
+    const second = `${LIBRARY}/Emma.md`;
+    const otherIdentity =
+      service === 'storygraph' ? 'goodreads_id: "731"' : 'storygraph_id: "9780143039433"';
+    const manualIsbn =
+      service === 'storygraph' ? 'isbn13: "978-0-14-303943-3"' : "isbn: '0-14-303943-1'";
+    const notes = {
+      [manual]: `\uFEFF---\r\ntype: 'book'\r\n${manualIsbn} # my edition\r\nreread_count: 1\r\n---\r\n\r\n## Reading history\r\n\r\n- 2024-08-02 → 2024-08-30\r\n`,
+      [other]: `---\ntype: book\nisbn: '0143039431'\nisbn13: 9780143039433\n${otherIdentity}\n---\n\nMy notes.\n`,
+      [second]: '---\ntype: book\nisbn13: 9780141439587\n---\n',
+      [`${LIBRARY}/Summary.md`]: '---\ntype: summary\nisbn13: 9780141439686\n---\n',
+      [`${LIBRARY}/Nested properties.md`]:
+        '---\ntype: book\nextra:\n  isbn13: 9780141439686\n---\nisbn13: 9780141439686\n',
+      [`${LIBRARY}/Invalid ISBN.md`]: '---\ntype: book\nisbn13: 9780143039434\n---\n',
+    };
+    const books = [
+      ['Walden', service === 'storygraph' ? '0143039431' : '9780143039433'],
+      ['Emma', '9780141439587'],
+      ['Emma', '9780141439686'],
+      ['Invalid', '9780143039434'],
+      ['Without ISBN', ''],
+    ];
+    const vault = makeVault(notes);
+    const engine = makeEngine(vault);
+    const session = await openPreview(engine, books);
+    const [create, skip, ...unflagged] = session.plan.fresh;
+    assert.deepEqual(
+      [...session.plan.duplicates],
+      [
+        [create.id, { paths: [other, manual], action: null }],
+        [skip.id, { paths: [second], action: null }],
+      ],
+    );
+    assert.deepEqual(session.plan.toCreate, unflagged);
+    assert.deepEqual(vault.creates, []);
+
+    session.chooseDuplicate(create.id, 'create');
+    assert.equal(await session.confirm(), 'idle', 'an undecided row blocks confirmation');
+    assert.deepEqual(vault.creates, []);
+    session.chooseDuplicate(skip.id, 'skip');
+    assert.equal(await session.confirm(), 'done');
+    assert.deepEqual(engine.shared.last.skippedDuplicates, [{ row: skip.row, title: skip.title }]);
+    assert.deepEqual(engine.shared.last.created, [
+      'Walden (Jane Austen).md',
+      'Emma (Jane Austen).md',
+      'Invalid.md',
+      'Without ISBN.md',
+    ]);
+    const written = vault.files.get(`${LIBRARY}/Walden (Jane Austen).md`);
+    assert.equal(frontmatterOf(written)[`${service}_id`], create.id);
+    for (const [file, text] of Object.entries(notes))
+      assert.equal(vault.files.get(file), text, file);
+    assert.equal(session.plan.duplicates.get(skip.id).action, 'skip');
+
+    const before = new Map(vault.files);
+    const again = await openPreview(makeEngine(vault), books);
+    assert.deepEqual(again.plan.known, [create, ...unflagged]);
+    assert.deepEqual(again.plan.fresh, [skip]);
+    assert.deepEqual([...again.plan.duplicates.keys()], [skip.id]);
+    again.chooseDuplicate(skip.id, 'skip');
+    assert.equal(await again.confirm(), 'idle', 'skipping the only remaining row writes nothing');
+    assert.deepEqual(vault.files, before);
+  });
+
+  test(`${service}: changed ISBN matches invalidate confirmation and the affected choice`, async () => {
+    const first = `${LIBRARY}/Shelf/First candidate.md`;
+    const second = `${LIBRARY}/Shelf/Second candidate.md`;
+    const matching = '---\ntype: book\nisbn13: 9780143039433\n---\n';
+    const vault = makeVault({ [first]: matching });
+    const engine = makeEngine(vault);
+    const session = await openPreview(engine, [
+      ['Walden', '9780143039433'],
+      ['Emma', '9780141439587'],
+    ]);
+    const [book] = session.plan.fresh;
+    session.chooseDuplicate(book.id, 'create');
+    const name = session.plan.names.get(book.id);
+
+    // Both changes are on disk without a vault event or a collision with the planned name.
+    vault.files.set(second, matching);
+    assert.equal(await session.confirm(), 'stale');
+    assert.deepEqual(vault.creates, []);
+    assert.deepEqual(session.plan.duplicates.get(book.id), {
+      paths: [first, second],
+      action: null,
+    });
+    session.chooseDuplicate(book.id, 'create');
+    assert.equal(session.plan.names.get(book.id), name);
+
+    vault.files.set(first, matching.replace('9780143039433', '9780141439686'));
+    assert.equal(await session.confirm(), 'stale');
+    assert.deepEqual(vault.creates, []);
+    assert.deepEqual(session.plan.duplicates.get(book.id), { paths: [second], action: null });
+    session.chooseDuplicate(book.id, 'skip');
+    assert.equal(await session.confirm(), 'done');
+    assert.deepEqual(vault.creates, [`${LIBRARY}/Emma.md`]);
+    assert.equal(vault.files.get(first), matching.replace('9780143039433', '9780141439686'));
+    assert.equal(vault.files.get(second), matching);
+  });
+
+  test(`${service}: warnings support quoted property keys and check the whole scalar value`, async () => {
+    const quoted = `${LIBRARY}/Quoted keys.md`;
+    const continued = `${LIBRARY}/Continued ISBN.md`;
+    const vault = makeVault({
+      [quoted]: '---\n"type": book\n\'isbn13\': "9780143039433"\n---\n',
+      [continued]: '---\ntype: book\nisbn13: 978-0-14-\n 303943-3\n---\n',
+      [`${LIBRARY}/Invalid continued value.md`]:
+        '---\ntype: book\nisbn13: 9780143039433\n  with extra text\n---\n',
+      [`${LIBRARY}/Not a book.md`]: '---\ntype: book\n  companion\nisbn13: "9780143039433"\n---\n',
+    });
+    const session = await openPreview(makeEngine(vault), [['Walden', '9780143039433']]);
+    assert.deepEqual(
+      [...session.plan.duplicates.values()],
+      [{ paths: [continued, quoted], action: null }],
+    );
+    assert.deepEqual(vault.creates, []);
+  });
+
+  test(`${service}: a skipped row stays skipped when its last ISBN match disappears`, async () => {
+    const formerMatch = `${LIBRARY}/Shelf/Old edition.md`;
+    const vault = makeVault({
+      [formerMatch]: '---\ntype: book\nisbn13: 9780143039433\n---\n',
+    });
+    const engine = makeEngine(vault);
+    const session = await openPreview(engine, [
+      ['Walden', '9780143039433'],
+      ['Other edition', '9780140390445'],
+    ]);
+    const [skipped, other] = session.plan.fresh;
+    session.chooseDuplicate(skipped.id, 'skip');
+    vault.files.delete(formerMatch);
+
+    assert.equal(await session.confirm(), 'stale');
+    assert.deepEqual(vault.creates, []);
+    assert.deepEqual(session.plan.duplicates.get(skipped.id), { paths: [], action: 'skip' });
+    assert.deepEqual(session.plan.toCreate, [other]);
+    assert.equal(await session.confirm(), 'done');
+    assert.deepEqual(vault.creates, [`${LIBRARY}/Other edition.md`]);
+    assert.deepEqual(engine.shared.last.skippedDuplicates, [
+      { row: skipped.row, title: skipped.title },
+    ]);
+
+    // The same preview still offers a way to include the skipped row again.
+    session.chooseDuplicate(skipped.id, 'create');
+    assert.equal(session.plan.names.get(skipped.id), 'Walden.md');
+    assert.equal(await session.confirm(), 'done');
+    assert.deepEqual(vault.creates, [`${LIBRARY}/Other edition.md`, `${LIBRARY}/Walden.md`]);
+  });
+
+  test(`${service}: confirmation detects an unindexed ISBN match outside the import folder`, async () => {
+    const vault = makeVault();
+    const session = await openPreview(makeEngine(vault), [['Walden', '9780143039433']]);
+    assert.equal(session.plan.duplicates.size, 0);
+
+    const file = 'Archive/New shelf/Unindexed book.md';
+    vault.files.set(file, '---\ntype: book\nisbn13: "9780143039433"\n---\n');
+    assert.deepEqual(vault.getMarkdownFiles(), []);
+    assert.equal(await session.confirm(), 'stale');
+    assert.deepEqual([...session.plan.duplicates.values()], [{ paths: [file], action: null }]);
+    assert.deepEqual(vault.creates, []);
+  });
+}

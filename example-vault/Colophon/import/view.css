@@ -146,15 +146,30 @@
 }
 
 .ci-error,
-.ci-stale {
+.ci-stale,
+.ci-duplicate {
   border-left: 3px solid var(--text-error);
   padding: 6px 10px;
   background: var(--background-secondary);
   overflow-wrap: anywhere;
 }
 
-.ci-stale {
+.ci-stale,
+.ci-duplicate {
   border-left-color: var(--text-warning, var(--text-accent));
+}
+
+.ci-duplicate {
+  margin-top: 8px;
+}
+
+.ci-duplicate ul {
+  margin: 0 0 8px;
+  padding-inline-start: 18px;
+}
+
+.ci-duplicate .ci-sources {
+  margin-bottom: 0;
 }
 
 .ci-facts {

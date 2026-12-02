@@ -6,19 +6,16 @@ book page accepts a comma-separated list for authors and translators and a file 
 A whole library can be imported from a CSV export of [Goodreads](#import-from-goodreads) or
 [StoryGraph](#import-from-storygraph), [inside Obsidian](#import-inside-obsidian) on the Import page or from a terminal.
 
-The importers only create new notes. They never download anything, and covers are [added by you](#covers). A book of one
-service is never matched with a note imported from the other: Goodreads imports are recognised by `goodreads_id`,
-StoryGraph imports by `storygraph_id` or `storygraph_row`, never by ISBN or title. Importing the same library from both
-gives two notes per book.
+The importers work locally, and covers are [added by you](#covers). Earlier imports are recognised in the library folder
+by `goodreads_id` for Goodreads and by `storygraph_id` or `storygraph_row` for StoryGraph. Inside Obsidian, the preview
+also flags possible duplicate editions by ISBN before creating new notes.
 
 To take your Colophon library to StoryGraph, use [Export to StoryGraph](#export-to-storygraph).
 
 ## Import inside Obsidian
 
-The Import page needs no Node and no terminal, only Dataview, like the rest of Colophon. The Goodreads conversion runs
-the same code as `import-goodreads.mjs` (`Colophon/goodreads.js`) and the StoryGraph conversion the same code as
-`import-storygraph.mjs` (`Colophon/storygraph.js`): the same file, settings and library give the same notes, and each
-recognises what the other imported.
+The Import page needs only Dataview. It uses the same Goodreads and StoryGraph conversion code as the terminal commands
+(`Colophon/goodreads.js` and `Colophon/storygraph.js`).
 
 1. Open the `Import` note (installed next to `Statistics`; the statistics page links to it at the bottom). Any note
    with a `dataviewjs` block that calls `await dv.view("Colophon/import")` works.
@@ -30,8 +27,11 @@ recognises what the other imported.
    already imported or unusable (for StoryGraph also ambiguous), and for every new note its file name, title, authors,
    status, rating, reads, categories and warnings. Books that are already imported are listed with the note that has
    them, and skipped rows with the reason. Long lists show the first 50 entries with the total; "Show more" opens the rest.
-6. Confirm. Notes are created one after another with a progress line and a button that stops after the current note.
-7. Read the result: what was created, skipped, in conflict, failed or not attempted. The page then shows a new preview
+6. Under **Possible duplicate editions**, review the paths of all vault book notes with a matching ISBN. For each flagged
+   row, choose **Skip** to leave it out or **Create separately** to create a note at a free path. Equivalent ISBN-10 and
+   ISBN-13 values count as one ISBN. The warning requires a valid ISBN on both the CSV row and the existing book note.
+7. Confirm. Notes are created one after another with a progress line and a button that stops after the current note.
+8. Read the result: what was created, skipped, in conflict, failed or not attempted. The page then shows a new preview
    of what is left.
 
 ### Goodreads settings
@@ -61,8 +61,9 @@ preview, so a preview made with other settings can never be confirmed.
   page has no counterpart of `--overwrite`.
 - **The plan is checked again when you confirm.** The file, `config.json` and the notes of the library are read again
   (the notes themselves, not Obsidian's cache). If the result differs from the preview, nothing is created and the new
-  plan waits for a new confirmation. Problems in `config.json`, or a shelf setting whose status or category is no longer
-  in it, block the import.
+  plan waits for a new confirmation. Rows with a changed set of matches need a new choice before they can be created
+  as duplicates. Skipped rows stay skipped in the current preview, and you can change that choice even if the matches
+  are gone. Problems in `config.json`, or a shelf setting whose status or category is no longer in it, block the import.
 - **Not all or nothing.** If the import fails or you stop it, the notes created so far stay. Nothing is deleted to undo
   a run. Import again: existing notes are recognised by `goodreads_id`, `storygraph_id` or `storygraph_row`, also after
   a rename, a move inside the library or a restart of Obsidian. If a write was cut off, the result names the incomplete
@@ -122,8 +123,8 @@ Both ways follow the same rules:
 - **Authors**: "Author" and "Additional Authors" become the `author` list. Goodreads does not say who is a translator
   or an illustrator, so all of them are authors.
 - **ISBN** and **ISBN13** become the text properties `isbn` and `isbn13` (text, so a leading zero stays; the `="..."`
-  spreadsheet wrapper is removed). Colophon does not use them; they keep the data with the book. The Goodreads "Book
-  Id" becomes `goodreads_id`, the stable identifier the importer uses to recognise a book.
+  spreadsheet wrapper is removed). The Goodreads "Book Id" becomes `goodreads_id`, the stable identifier the importer
+  uses to recognise an earlier Goodreads import.
 - **Categories**: shelves are written as categories only through a map file. Shelves without a mapping are listed in the
   report and are not written. The map file:
 
@@ -198,9 +199,9 @@ Both ways follow the same rules:
   in `isbn` or `isbn13` and a non-ISBN value in `storygraph_uid`. For a blank or unrecognised ID, it stores a fingerprint
   of all the CSV cells in `storygraph_row`. Repeating the same row skips it. Changes to those cells can create a new note
   on a later import.
-- Rows with ambiguous matches are reported and skipped. Different editions stay separate. Matching uses the
-  import properties, so renamed notes still match and other notes with the same title or ISBN stay separate. The
-  importer leaves existing notes intact.
+- Rows with ambiguous source identities are reported and skipped. Renamed notes inside the library still match by their
+  import properties. Inside Obsidian, the ISBN warning lets you decide whether to create a separate note. The importer
+  leaves existing notes intact.
 
 ## Export to StoryGraph
 

@@ -1,8 +1,7 @@
 // Colophon import engine: the part of the StoryGraph and Goodreads imports that talks to the vault.
 //
 // A function body like model.js: no arguments, returns the API object. It gets everything it uses
-// from create(...), and of Obsidian it uses only the public Vault API (vault.create,
-// vault.createFolder, vault.on/offref and the vault adapter). No file system paths, no Node, no
+// from create(...), and of Obsidian it uses only the public Vault API. No file system paths, no Node, no
 // Electron, no DOM: the same code runs on desktop, on mobile and, with a stand-in vault, in the tests.
 //
 //   vault     app.vault
@@ -31,8 +30,7 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
     }
   }
 
-  // The services a CSV can come from. Each one converts the records, reads its own identity from a
-  // note and plans; nothing matches a book of one service with a note of the other.
+  // Each service converts the records and recognises earlier imports by its own identities.
   //   options of goodreads: { reviews, privateNotes, statuses: { shelf: status }, categories: { shelf: category } }
   const SERVICES = {
     storygraph: {
@@ -106,39 +104,108 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
   };
 
   // ---- Library -------------------------------------------------------------------------------
+  const editionIsbns = ({ isbn, isbn13 }) => [
+    ...new Set(
+      [isbn, isbn13].filter(Boolean).map(core.validatedIsbn).filter(Boolean).map(core.toIsbn13),
+    ),
+  ];
+
+  const noteIsbns = (text) => {
+    const opening = /^\uFEFF?---[ \t]*\r?\n/.exec(text);
+    if (!opening) return [];
+    const rest = text.slice(opening[0].length);
+    const end = rest.search(/^---[ \t]*$/m);
+    if (end < 0) return [];
+    // Read the book properties from the top-level mapping. A plain scalar can continue on
+    // indented lines, so include those lines when checking its value.
+    const lines = rest
+      .slice(0, end)
+      .split(/\r?\n/)
+      .filter((line) => !/^[ \t]*(?:#.*)?$/.test(line));
+    const indent = /^ */.exec(lines[0] ?? '')[0];
+    const fields =
+      /^(["']?)(type|isbn|isbn13)\1[ \t]*:[ \t]*(?:"([^"]*)"|'([^']*)'|([^#'"]*?))(?:[ \t]+#.*)?[ \t]*$/;
+    const properties = {};
+    for (const [i, line] of lines.entries()) {
+      if (!line.startsWith(indent)) continue;
+      const property = fields.exec(line.slice(indent.length));
+      if (!property) continue;
+      const [, , key, double, single, plain] = property;
+      let value = double ?? single ?? plain;
+      if (plain !== undefined) {
+        for (let j = i + 1; lines[j]?.startsWith(`${indent} `); j++)
+          value += ` ${lines[j].replace(/[ \t]+#.*$/, '').trim()}`;
+      }
+      properties[key] = value;
+    }
+    return properties.type === 'book' ? editionIsbns(properties) : [];
+  };
+
+  const readNotes = async (paths, visit) => {
+    for (let i = 0; i < paths.length; i += SCAN_BATCH) {
+      await Promise.all(
+        paths.slice(i, i + SCAN_BATCH).map(async (path) => {
+          let text;
+          try {
+            text = await adapter.read(path);
+          } catch (error) {
+            // A note that was removed while its folder was read is no longer there to match.
+            if (await adapter.exists(path)) throw error;
+            return;
+          }
+          visit(path, text);
+        }),
+      );
+    }
+  };
+
+  const scanFolders = async (start, visit, excluded) => {
+    const pending = [start];
+    while (pending.length) {
+      const folder = pending.pop();
+      const listing = await adapter.list(folder);
+      await visit(folder, listing);
+      for (const sub of listing.folders)
+        if (sub !== excluded && !baseName(sub).startsWith('.')) pending.push(sub);
+    }
+  };
+
   // The identities come from the text of the notes as the adapter reads them now, not from the
   // metadata cache, which can be behind the files. Like the command line: every Markdown file of
   // the library folder and its sub-folders, except hidden folders.
-  const scan = async (library, identitiesOf) => {
+  const scan = async (library, identitiesOf, indexIsbns) => {
     const identities = new Map(); // path -> identities
     const top = []; // names in the library folder itself, without ".md"
     if (!(await adapter.exists(library))) return { identities, top };
     if ((await adapter.stat(library))?.type !== 'folder')
       throw new ImportError('libraryPath', { path: library });
-    const pending = [library];
-    while (pending.length) {
-      const folder = pending.pop();
-      const listing = await adapter.list(folder);
+    await scanFolders(library, async (folder, listing) => {
       if (folder === library) {
         for (const path of [...listing.files, ...listing.folders])
           if (isMarkdown(path)) top.push(baseName(path).slice(0, -3));
       }
-      const notes = listing.files.filter(isMarkdown);
-      for (let i = 0; i < notes.length; i += SCAN_BATCH) {
-        await Promise.all(
-          notes.slice(i, i + SCAN_BATCH).map(async (path) => {
-            try {
-              identities.set(path, identitiesOf(await adapter.read(path)));
-            } catch (error) {
-              // A note that was removed while the folder was read is not there to match.
-              if (await adapter.exists(path)) throw error;
-            }
-          }),
-        );
-      }
-      for (const sub of listing.folders) if (!baseName(sub).startsWith('.')) pending.push(sub);
-    }
+      await readNotes(listing.files.filter(isMarkdown), (path, text) => {
+        identities.set(path, identitiesOf(text));
+        indexIsbns(path, text);
+      });
+    });
     return { identities, top };
+  };
+
+  const applyDecisions = (plan, allNames) => {
+    const toCreate = plan.fresh.filter((book) => {
+      const duplicate = plan.duplicates.get(book.id);
+      return !duplicate || duplicate.action === 'create';
+    });
+    return {
+      ...plan,
+      toCreate,
+      pending: [...plan.duplicates.values()].some(({ action }) => !action),
+      names:
+        allNames && toCreate.length === plan.fresh.length
+          ? allNames
+          : core.planNames(toCreate, plan.found.top),
+    };
   };
 
   // A file of the other service is named as such instead of as a list of missing columns.
@@ -160,7 +227,7 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
   };
 
   // choice: { service, options } as the page set it when the file was read.
-  const build = async (text, choice) => {
+  const build = async (text, choice, previous) => {
     if (!Object.hasOwn(SERVICES, choice.service))
       throw new ImportError('unexpected', { message: choice.service });
     if (text.length > LIMITS.fileBytes)
@@ -168,21 +235,51 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
     const { catalog, library, headings } = await context();
     const service = SERVICES[choice.service];
     const input = convert(core.parseCsv(text, { maxRecords: LIMITS.rows + 1 }), catalog, choice);
-    const found = await scan(library, service.identities);
+    const byIsbn = new Map();
+    const indexIsbns = (path, text) => {
+      for (const isbn of noteIsbns(text)) {
+        if (!byIsbn.has(isbn)) byIsbn.set(isbn, []);
+        byIsbn.get(isbn).push(path);
+      }
+    };
+    const found = await scan(library, service.identities, indexIsbns);
     const existing = new Map();
     for (const [path, ids] of found.identities) {
       for (const id of ids) existing.set(id, [...(existing.get(id) ?? []), path]);
     }
-    return {
-      ...service.plan(input, existing, found.top),
-      service: choice.service,
-      label: service.label,
-      options: choice.options,
-      shelves: input.shelves ?? null,
-      library,
-      headings,
-      found,
-    };
+    const plan = service.plan(input, existing, found.top);
+    const editions = plan.fresh.map((book) => [book.id, editionIsbns(book)]);
+    if (editions.some(([, isbns]) => isbns.length)) {
+      // List the rest of the vault from disk so newly added files can match before indexing.
+      await scanFolders(
+        '',
+        (_, { files }) => readNotes(files.filter(isMarkdown), indexIsbns),
+        library,
+      );
+    }
+    const duplicates = new Map();
+    for (const [id, isbns] of editions) {
+      const paths = [...new Set(isbns.flatMap((isbn) => byIsbn.get(isbn) ?? []))].sort();
+      const prior = previous?.duplicates.get(id);
+      if (!paths.length && prior?.action !== 'skip') continue;
+      const same =
+        prior?.paths.length === paths.length && paths.every((path, i) => path === prior.paths[i]);
+      duplicates.set(id, { paths, action: same || prior?.action === 'skip' ? prior.action : null });
+    }
+    return applyDecisions(
+      {
+        ...plan,
+        duplicates,
+        service: choice.service,
+        label: service.label,
+        options: choice.options,
+        shelves: input.shelves ?? null,
+        library,
+        headings,
+        found,
+      },
+      plan.names,
+    );
   };
 
   // Everything the preview shows and the run would write. Two plans with the same signature are
@@ -194,7 +291,7 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
       plan.library,
       plan.headings,
       plan.rows,
-      plan.fresh.map((book) => [plan.names.get(book.id), book]),
+      plan.fresh.map((book) => [plan.names.get(book.id), book, plan.duplicates.get(book.id)]),
       plan.known.map((book) => book.id),
       plan.skipped,
     ]);
@@ -208,8 +305,11 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
       service: plan.label,
       file: run.file,
       library: plan.library,
-      total: plan.fresh.length,
+      total: plan.toCreate.length,
       created: [],
+      skippedDuplicates: plan.fresh
+        .filter((book) => plan.duplicates.get(book.id)?.action === 'skip')
+        .map(({ row, title }) => ({ row, title })),
       existing: [],
       conflicts: [],
       failed: [],
@@ -311,7 +411,7 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
           if (!(await adapter.exists(plan.library))) throw error;
         }
       }
-      for (const book of plan.fresh) {
+      for (const book of plan.toCreate) {
         if (run.stopping) break;
         const name = plan.names.get(book.id);
         let outcome;
@@ -381,6 +481,8 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
       async load(next) {
         if (closed || shared.run?.session === session) return;
         const mine = ++token;
+        const previous =
+          next === source && session.plan?.service === session.service ? session.plan : null;
         if (next !== source) session.shelves = null;
         source = next;
         reset('reading');
@@ -390,7 +492,7 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
           if (next.size > LIMITS.fileBytes)
             throw new core.CsvError('tooLarge', { limit: LIMITS.fileBytes });
           await pause(); // let the page show that the file is being read
-          const plan = await build(await readSource(), choice());
+          const plan = await build(await readSource(), choice(), previous);
           if (mine !== token) return;
           session.plan = plan;
           session.shelves = plan.shelves;
@@ -403,11 +505,23 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
         notify();
       },
 
+      chooseDuplicate(id, action) {
+        if (closed || shared.run || session.state !== 'preview') return;
+        const duplicate = session.plan.duplicates.get(id);
+        if (!duplicate || (action !== 'skip' && action !== 'create')) return;
+        if (!duplicate.paths.length && action === 'create') session.plan.duplicates.delete(id);
+        else duplicate.action = action;
+        session.plan = applyDecisions(session.plan);
+        notify();
+      },
+
       // Runs the previewed plan. Returns "busy" when another run holds the lock, "stale" when the
       // file, the settings or the library changed (the new plan is shown and must be confirmed
       // again), "error", or "done".
       async confirm() {
-        if (closed || session.state !== 'preview' || !session.plan.fresh.length) return 'idle';
+        const plan = session.plan;
+        if (closed || session.state !== 'preview' || plan.pending || !plan.toCreate.length)
+          return 'idle';
         if (shared.run) return 'busy';
         const run = { session, phase: 'checking', file: session.file.name, total: 0, done: 0 };
         run.stopping = false;
@@ -417,13 +531,13 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
         let result = null;
         let outcome = 'done';
         try {
-          const current = await build(await readSource(), choice());
-          if (signature(current) !== signature(session.plan)) {
+          const current = await build(await readSource(), choice(), plan);
+          if (signature(current) !== signature(plan)) {
             if (mine === token) Object.assign(session, { plan: current, stale: true });
             outcome = 'stale';
           } else {
             run.phase = 'writing';
-            run.total = current.fresh.length;
+            run.total = current.toCreate.length;
             announce();
             result = await write(current, run);
           }

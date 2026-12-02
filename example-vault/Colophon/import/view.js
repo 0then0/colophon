@@ -30,7 +30,10 @@ const PAGE = 50; // rows of a list shown at first and added by "Show more"
 // again; it is closed when the note or the pane goes away.
 const views = (shared.views ??= new WeakMap());
 let entry = views.get(dv.container);
-if (!entry) {
+if (!entry?.session.chooseDuplicate) {
+  // An update can replace the view while a session from the previous version is still open.
+  entry?.detach?.();
+  if (entry && shared.run?.session !== entry.session) entry.session.close();
   const container = dv.container;
   const created = {
     detach: null,
@@ -217,6 +220,9 @@ const drawResult = (result) => {
     text: t('import.result.summary', { created: result.created.length, total: result.total }),
   });
   group('import.result.created', result.created);
+  group('import.result.duplicatesSkipped', result.skippedDuplicates ?? [], (book) =>
+    t('import.rowTitled', book),
+  );
   group('import.result.existing', result.existing);
   group('import.result.conflicts', result.conflicts);
   group('import.result.failed', result.failed, (item) =>
@@ -344,7 +350,8 @@ const drawBook = (li, book, plan) => {
     cls: 'ci-book-meta',
     text: book.rating ? t('panel.metaRated', { status, rating: book.rating }) : status,
   });
-  li.createDiv({ cls: 'ci-book-file', text: t('import.note', { name: plan.names.get(book.id) }) });
+  const name = plan.names.get(book.id);
+  if (name) li.createDiv({ cls: 'ci-book-file', text: t('import.note', { name }) });
   const current =
     book.started && book.finished
       ? t('import.read.current', { start: date(book.started), end: date(book.finished) })
@@ -387,6 +394,36 @@ const drawBook = (li, book, plan) => {
   }
 };
 
+const drawDuplicate = (li, book, plan) => {
+  drawBook(li, book, plan);
+  const duplicate = plan.duplicates.get(book.id);
+  const box = duplicate.paths.length ? li.createDiv({ cls: 'ci-duplicate' }) : li;
+  if (duplicate.paths.length) {
+    box.createDiv({ cls: 'ci-panel-title', text: t('import.duplicateMatches') });
+    const paths = box.createEl('ul');
+    for (const path of duplicate.paths) paths.createEl('li', { text: path });
+  }
+
+  const choices = box.createEl('fieldset', { cls: 'ci-sources' });
+  choices.createEl('legend', { text: t('import.row', { row: book.row }) });
+  const name = `${radioName}-edition-${book.row}`;
+  for (const [action, caption] of [
+    ['skip', 'import.duplicateSkip'],
+    ['create', 'import.duplicateCreate'],
+  ]) {
+    const option = choices.createEl('label', { cls: 'ci-source' });
+    const radio = option.createEl('input', {
+      attr: { type: 'radio', name, value: action, 'data-ci': `edition-${book.row}-${action}` },
+    });
+    radio.checked = duplicate.action === action;
+    radio.disabled = !!shared.run;
+    option.createSpan({ text: t(caption) });
+    radio.addEventListener('change', () => {
+      if (radio.checked) session.chooseDuplicate(book.id, action);
+    });
+  }
+};
+
 // Where an already imported book is now: the notes of the library that carry its identity.
 const notesOf = (plan) => {
   const paths = new Map();
@@ -418,17 +455,32 @@ const drawPreview = (plan) => {
     tile.createEl('b', { text: number(value) });
     tile.createSpan({ text: caption });
   };
-  count(plan.fresh.length, t('import.count.fresh'));
+  count(plan.toCreate.length, t('import.count.fresh'));
   count(plan.known.length, t('import.count.known'));
   if (ambiguity) count(ambiguous, t('import.count.ambiguous'));
   count(plan.skipped.length - ambiguous, t('import.count.invalid'));
 
-  if (plan.fresh.length) {
+  const duplicates = plan.fresh.filter((book) => plan.duplicates.get(book.id)?.paths.length);
+  if (duplicates.length) {
+    body.createEl('h3', { text: t('import.duplicatesTitle') });
+    limited(body, duplicates, 'duplicates', (li, book) => drawDuplicate(li, book, plan));
+  }
+  const books = plan.toCreate.filter((book) => !plan.duplicates.has(book.id));
+  if (books.length) {
     body.createEl('h3', { text: t('import.freshTitle') });
-    limited(body, plan.fresh, 'books', (li, book) => drawBook(li, book, plan));
+    limited(body, books, 'books', (li, book) => drawBook(li, book, plan));
+  }
+  const stillSkipped = plan.fresh.filter(
+    (book) => plan.duplicates.get(book.id)?.paths.length === 0,
+  );
+  if (plan.skipped.length || stillSkipped.length) {
+    body.createEl('h3', { text: t('import.skippedTitle') });
+    if (stillSkipped.length)
+      limited(body, stillSkipped, 'duplicates-skipped', (li, book) =>
+        drawDuplicate(li, book, plan),
+      );
   }
   if (plan.skipped.length) {
-    body.createEl('h3', { text: t('import.skippedTitle') });
     limited(body, plan.skipped, 'skipped', (li, row) => {
       li.createDiv({
         cls: 'ci-row',
@@ -457,18 +509,20 @@ const drawPreview = (plan) => {
 
   body.createEl('p', { cls: 'ci-hint', text: t('import.safety') });
   body.createEl('p', { cls: 'ci-hint', text: t('import.sync') });
-  if (!plan.fresh.length) body.createEl('p', { cls: 'ci-empty', text: t('import.nothing') });
+  if (plan.pending) body.createEl('p', { cls: 'ci-hint', text: t('import.duplicatesPending') });
+  else if (!plan.toCreate.length)
+    body.createEl('p', { cls: 'ci-empty', text: t('import.nothing') });
   if (shared.run) body.createEl('p', { cls: 'ci-hint', text: t('import.busy') });
   const actions = body.createDiv({ cls: 'ci-actions' });
-  if (plan.fresh.length) {
+  if (plan.toCreate.length) {
     const confirm = button(
       actions,
-      t('import.confirm', { count: plan.fresh.length }),
+      t('import.confirm', { count: plan.toCreate.length }),
       'confirm',
       () => session.confirm(),
     );
     confirm.addClass('mod-cta');
-    confirm.disabled = !!shared.run;
+    confirm.disabled = !!shared.run || plan.pending;
   }
   button(actions, t('import.close'), 'close', () => session.clear()).disabled =
     shared.run?.session === session;

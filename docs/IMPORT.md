@@ -10,7 +10,25 @@ The importers work locally, and covers are [added by you](#covers). Earlier impo
 by `goodreads_id` for Goodreads and by `storygraph_id` or `storygraph_row` for StoryGraph. Inside Obsidian, the preview
 also flags possible duplicate editions by ISBN before creating new notes.
 
+To add highlights to a book you already have, use [Import KOReader highlights](#import-koreader-highlights) on its book page.
+
 To take your Colophon library to StoryGraph, use [Export to StoryGraph](#export-to-storygraph).
+
+## Import KOReader highlights
+
+1. Enable the JSON export format in KOReader. With the book open, choose **Export all notes in current book**.
+2. Open the target book in Obsidian and choose **Import KOReader highlights**. Select the `.json` file exported by KOReader.
+3. Check the exported title and author against the target note path. Review the selected highlights, their comments
+   and their positions. Clear the checkboxes for any quotes you want to leave out, then choose **Add selected quotes**.
+
+Colophon reads the file locally and accepts the single-book `json/1.0.0` format from the
+[KOReader exporter](https://github.com/koreader/koreader/blob/v2026.07.1/plugins/exporter.koplugin/target/json.lua).
+The preview reports skipped entries without a text highlight, including image-only entries.
+
+The `Quotes` heading follows the book's template if present. If the note has no quotes heading, Colophon creates one
+using the current interface language. Each highlight is a Markdown blockquote with its comment and position alongside it.
+Colophon uses a hidden marker for each imported highlight, so a later export adds only newly selected highlights and
+keeps any edits you made to the imported quotes and comments. Keep the marker with its quote to retain this behaviour.
 
 ## Import inside Obsidian
 

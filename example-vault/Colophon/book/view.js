@@ -263,6 +263,164 @@ if (openedPanel && openedPanel.path === page.file.path && panelButtons[openedPan
 // Edit form. Writes only the changed fields through processFrontMatter; YAML stays the source of truth.
 const noteFile = app.vault.getAbstractFileByPath(page.file.path);
 
+if (page.type === 'book' && noteFile) {
+  const importButton = links.createEl('button', {
+    cls: 'book-detail__edit',
+    text: t('koreader.open'),
+    attr: { type: 'button' },
+  });
+  isolate(importButton);
+  importButton.addEventListener('click', (event) => {
+    event.stopPropagation();
+    // Keep the preview open when Dataview redraws the card after an edit to the note.
+    const dialog = importButton.ownerDocument.body.createEl('dialog', {
+      cls: 'book-detail__koreader',
+      attr: { 'aria-label': t('koreader.open') },
+    });
+    isolate(dialog);
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    dialog.createEl('h2', { text: t('koreader.open') });
+    const body = dialog.createDiv({ cls: 'book-detail__koreader-body' });
+    const picker = body.createDiv({ cls: 'book-detail__koreader-picker' });
+    const choose = picker.createEl('button', {
+      text: t('koreader.file'),
+      attr: { type: 'button' },
+    });
+    const fileName = picker.createSpan();
+    const input = picker.createEl('input', {
+      attr: { type: 'file', accept: '.json,application/json', hidden: '' },
+    });
+    choose.addEventListener('click', () => input.click());
+    const preview = body.createDiv();
+    const status = body.createEl('p', { attr: { role: 'status' } });
+    const actions = dialog.createDiv({ cls: 'book-detail__koreader-actions' });
+    const close = actions.createEl('button', {
+      text: t('koreader.close'),
+      attr: { type: 'button' },
+    });
+    close.addEventListener('click', () => dialog.close());
+    const add = actions.createEl('button', {
+      cls: 'mod-cta',
+      text: t('koreader.add'),
+      attr: { type: 'button' },
+    });
+    add.hidden = true;
+
+    let importer;
+    let rows = [];
+    let saving = false;
+    dialog.addEventListener('cancel', (event) => {
+      if (saving) event.preventDefault();
+    });
+    const position = ({ chapter, page, location }) =>
+      joinList(
+        [chapter, page === '' ? String(location) : t('koreader.page', { page })].filter(Boolean),
+      );
+    const updateAdd = () => (add.disabled = !rows.some(({ checkbox }) => checkbox.checked));
+
+    input.addEventListener('change', async () => {
+      const file = input.files?.[0];
+      input.value = '';
+      if (!file) return;
+      fileName.setText(file.name);
+      choose.disabled = true;
+      add.hidden = true;
+      rows = [];
+      preview.empty();
+      status.setText(t('koreader.loading'));
+      try {
+        importer ??= await colophon.loadKoreader();
+        const result = await importer.parseExport(await file.text());
+        if (!dialog.open) return;
+        if (result.error) {
+          status.setText(t(result.error === 'multiple' ? 'koreader.multiple' : 'koreader.invalid'));
+          return;
+        }
+        const known = importer.importedIds(await app.vault.read(noteFile));
+        if (!dialog.open) return;
+        const details = preview.createEl('dl', { cls: 'book-detail__koreader-details' });
+        for (const [label, value] of [
+          [t('field.title'), result.title],
+          [t('field.author'), result.author],
+          [t('koreader.target'), noteFile.path],
+        ]) {
+          details.createEl('dt', { text: label });
+          details.createEl('dd', { text: value });
+        }
+        if (result.skipped)
+          preview.createEl('p', { text: t('koreader.skipped', { count: result.skipped }) });
+        status.setText('');
+        if (!result.highlights.length) {
+          status.setText(t('koreader.empty'));
+          return;
+        }
+        const highlights = preview.createEl('ul', { cls: 'book-detail__koreader-list' });
+        rows = result.highlights.map((highlight) => {
+          const item = highlights.createEl('li');
+          const label = item.createEl('label');
+          const checkbox = label.createEl('input', { attr: { type: 'checkbox' } });
+          checkbox.disabled = known.has(highlight.id);
+          checkbox.checked = !checkbox.disabled;
+          checkbox.addEventListener('change', updateAdd);
+          label.createSpan({ text: highlight.text });
+          if (checkbox.disabled) item.createDiv({ text: t('koreader.alreadyImported') });
+          const where = position(highlight);
+          for (const [label, value] of [
+            [t('koreader.commentLabel'), highlight.note],
+            [t('koreader.positionLabel'), where],
+          ]) {
+            if (!value.trim()) continue;
+            const detail = item.createDiv({ cls: 'book-detail__koreader-entry-detail' });
+            detail.createEl('strong', { text: label });
+            detail.createSpan({ text: value });
+          }
+          return { checkbox, highlight };
+        });
+        add.hidden = false;
+        updateAdd();
+      } catch (error) {
+        status.setText(t('koreader.readFailed', { message: error.message }));
+      } finally {
+        choose.disabled = false;
+      }
+    });
+
+    add.addEventListener('click', async () => {
+      const selected = rows
+        .filter(({ checkbox }) => checkbox.checked)
+        .map(({ highlight }) => highlight);
+      if (saving || !selected.length) return;
+      saving = choose.disabled = add.disabled = close.disabled = true;
+      try {
+        const headings = await colophon.loadQuoteHeadings();
+        if (app.vault.getAbstractFileByPath(noteFile.path) !== noteFile) {
+          status.setText(t('koreader.targetMissing'));
+          return;
+        }
+        const added = await importer.importQuotes(app.vault, noteFile, selected, {
+          headings,
+          quoteHeading: t('template.quotes'),
+          commentLabel: t('koreader.commentLabel'),
+          positionLabel: t('koreader.positionLabel'),
+          invalidNote: t('koreader.invalidNote'),
+          position,
+        });
+        rows = [];
+        preview.empty();
+        add.hidden = true;
+        status.setText(t('koreader.result', { count: added, skipped: selected.length - added }));
+      } catch (error) {
+        status.setText(t('error.saveFailed', { message: error.message }));
+      } finally {
+        saving = choose.disabled = close.disabled = false;
+        updateAdd();
+        if (add.hidden) close.focus();
+      }
+    });
+    dialog.showModal();
+  });
+}
+
 const setProps = (changes, validate) =>
   app.fileManager.processFrontMatter(noteFile, (data) => {
     validate?.(data);

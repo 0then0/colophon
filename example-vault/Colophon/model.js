@@ -305,15 +305,30 @@ const readingDays = (started, finished) => {
   return from && to ? Math.round((to - from) / 864e5) : null;
 };
 
-// The reader and "Read again" use the same section so examples in notes stay out of the history.
-const readingHistorySection = (lines) => {
-  const frontmatterEnd = /^\uFEFF?---[ \t]*$/.test(lines[0])
+const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+// CommonMark HTML blocks that can start without a preceding blank line.
+const HTML_BLOCK_TAGS = new Set(
+  (
+    'address article aside base basefont blockquote body caption center col colgroup dd details dialog ' +
+    'dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header ' +
+    'hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search ' +
+    'section summary table tbody td tfoot th thead title tr track ul'
+  ).split(' '),
+);
+const HTML_TAG = /^ {0,3}<\/?([a-z][\w-]*)(?=[ \t]|\/?>|$)/i;
+const STANDALONE_HTML_TAG = /^ {0,3}<\/?[a-z][\w-]*(?:[ \t]+[^<>]*)?\/?>[ \t]*$/i;
+
+// Find body lines that can contain headings and the last position safe for inserting Markdown.
+const markdownBody = (lines) => {
+  const hasFrontmatter = /^\uFEFF?---[ \t]*$/.test(lines[0]);
+  const frontmatterEnd = hasFrontmatter
     ? lines.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.)[ \t]*$/.test(line))
     : -1;
-  let heading = -1;
   let fence = '';
-  let commentEnd = '';
-  const listLines = [];
+  let blockEnd = null;
+  let htmlUntilBlank = false;
+  let openAt = null;
+  const content = [];
   for (let i = frontmatterEnd + 1; i < lines.length; i++) {
     const line = lines[i];
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
@@ -323,25 +338,64 @@ const readingHistorySection = (lines) => {
         marker[1][0] === fence[0] &&
         marker[1].length >= fence.length &&
         !marker[2].trim()
-      )
+      ) {
         fence = '';
+        openAt = null;
+      }
       continue;
     }
-    if (commentEnd) {
-      if (line.includes(commentEnd)) commentEnd = '';
+    if (blockEnd) {
+      if (blockEnd.test(line)) {
+        blockEnd = null;
+        openAt = null;
+      }
       continue;
     }
-    const comment = /^ {0,3}(<!--|%%)(.*)$/.exec(line);
-    if (comment) {
-      const close = comment[1] === '%%' ? '%%' : '-->';
-      if (!comment[2].includes(close)) commentEnd = close;
+    if (htmlUntilBlank && line.trim()) continue;
+    htmlUntilBlank = false;
+    const opaque = /^ {0,3}(<!--|%%|<(pre|script|style|textarea)(?=[ \t>]|$))(.*)$/i.exec(line);
+    if (opaque) {
+      const close = opaque[2]
+        ? new RegExp(`</${opaque[2]}>`, 'i')
+        : opaque[1] === '%%'
+          ? /%%/
+          : /-->/;
+      if (!close.test(opaque[3])) {
+        blockEnd = close;
+        openAt = i;
+      }
       continue;
     }
     if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
       fence = marker[1];
+      openAt = i;
       continue;
     }
-    if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(line)) {
+    const tag = HTML_TAG.exec(line);
+    if (tag) {
+      const previous = content.at(-1);
+      const startsBlock =
+        previous !== i - 1 || !lines[previous].trim() || ATX_HEADING.test(lines[previous]);
+      if (
+        HTML_BLOCK_TAGS.has(tag[1].toLowerCase()) ||
+        (startsBlock && STANDALONE_HTML_TAG.test(line))
+      ) {
+        htmlUntilBlank = true;
+        continue;
+      }
+    }
+    content.push(i);
+  }
+  return { content, end: hasFrontmatter && frontmatterEnd < 0 ? null : (openAt ?? lines.length) };
+};
+
+// The reader and "Read again" use the same section so examples in notes stay out of the history.
+const readingHistorySection = (lines) => {
+  let heading = -1;
+  const listLines = [];
+  for (const i of markdownBody(lines).content) {
+    const line = lines[i];
+    if (ATX_HEADING.test(line)) {
       if (heading >= 0) break;
       if (line.trim() === HISTORY_HEADING) heading = i;
     } else if (heading >= 0 && /^\s*- /.test(line)) listLines.push(i);
@@ -442,6 +496,7 @@ return {
   sameReading,
   toUtcDate,
   readingDays,
+  markdownBody,
   readingHistorySection,
   parseReadingHistory,
   archiveReading,

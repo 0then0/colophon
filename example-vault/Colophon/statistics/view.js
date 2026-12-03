@@ -330,17 +330,15 @@ const quoteFiles = app.vault
     (app.metadataCache.getFileCache(f)?.sections || []).some((s) => s.type === 'blockquote'),
   )
   .sort((a, b) => a.path.localeCompare(b.path));
+const quoteText = quoteFiles.length ? (await colophon.loadKoreader()).quoteText : null;
 const day = Math.floor(dv.date('today').toMillis() / 864e5);
 for (let i = 0; i < 12 && quoteFiles.length; i++) {
   const file = quoteFiles[(day + i * 37) % quoteFiles.length];
   const cache = app.metadataCache.getFileCache(file);
   const blocks = cache.sections.filter((s) => s.type === 'blockquote');
   const block = blocks[day % blocks.length];
-  const text = (await app.vault.cachedRead(file))
-    .slice(block.position.start.offset, block.position.end.offset)
-    .replace(/^>\s?/gm, '')
-    .trim();
-  if (text.length < 30 || text.length > 420 || text.startsWith('[!')) continue;
+  const text = quoteText(await app.vault.cachedRead(file), block.position);
+  if (text.length < 30 || text.length > 420) continue;
   const quote = root.createDiv({ cls: 'rb-quote' });
   quote.createEl('p', { text });
   const source = dv.page(file.path);

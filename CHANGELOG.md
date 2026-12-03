@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Import selected highlights and their comments from a single-book KOReader JSON export into the book's Quotes section.
+  The preview shows the source book and target note, and repeat imports skip quotes already added to that note.
+
 ## [0.10.0] - 2026-12-02
 
 ### Added

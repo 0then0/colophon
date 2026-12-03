@@ -71,9 +71,11 @@ export default [
           ? wrap('')
           : filename.endsWith('goodreads.js')
             ? wrap('core')
-            : filename.endsWith('lib.js')
-              ? wrap('dv, root')
-              : wrap('dv, input')
+            : filename.endsWith('koreader.js')
+              ? wrap('markdownBody, loadSha256')
+              : filename.endsWith('lib.js')
+                ? wrap('dv, root')
+                : wrap('dv, input')
         ).preprocess(text),
       postprocess: (messages) => wrap('').postprocess(messages),
     },

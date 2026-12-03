@@ -16,6 +16,11 @@ const loadRecommend = async () =>
 
 const readCode = (file) => app.vault.adapter.read(`${root}/${file}`);
 const loadStoryGraph = async () => new Function(await readCode('storygraph.js'))();
+const loadKoreader = async () =>
+  new Function('markdownBody', 'loadSha256', await readCode('book/koreader.js'))(
+    model.markdownBody,
+    async () => (await loadStoryGraph()).sha256Hex,
+  );
 
 // The StoryGraph and Goodreads imports (shared with the command-line importers) are only needed here.
 const loadImport = async () => {
@@ -84,6 +89,22 @@ const locale = pickLocale(requested, available);
 const english = await readJson(`${root}/locales/en.json`);
 const messages =
   locale === 'en' ? english : { ...english, ...(await readJson(`${root}/locales/${locale}.json`)) };
+
+// Book notes can have been created from any of the templates, regardless of the current UI language.
+const loadQuoteHeadings = async () =>
+  new Set(
+    await Promise.all(
+      available.map(async (code) => {
+        const labels =
+          code === 'en'
+            ? english
+            : code === locale
+              ? messages
+              : await readJson(`${root}/locales/${code}.json`);
+        return labels['template.quotes'];
+      }),
+    ),
+  );
 
 // ---- Formatting (everything goes through Intl) -------------------------------------------------
 
@@ -324,5 +345,7 @@ return {
   loadRecommend,
   loadImport,
   loadStoryGraph,
+  loadKoreader,
+  loadQuoteHeadings,
   HISTORY_HEADING,
 };

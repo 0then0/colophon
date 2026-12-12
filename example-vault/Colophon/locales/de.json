@@ -31,6 +31,8 @@
   "config.error.invalidJson": "config.json ist kein gültiges JSON: {value}",
   "config.error.readFailed": "config.json konnte nicht gelesen werden: {value}",
   "config.error.notObject": "{path} muss ein Objekt sein.",
+  "config.error.badGoalYear": "{path} muss ein Kalenderjahr als Schlüssel verwenden.",
+  "config.error.notPositiveInteger": "{path} muss eine positive ganze Zahl sein.",
   "config.error.notArray": "{path} muss eine Liste sein.",
   "config.error.notString": "{path} muss Text sein.",
   "config.error.notBoolean": "{path} muss true oder false sein.",
@@ -180,6 +182,7 @@
     "other": "bekannt bei {known} von {count} Büchern"
   },
 
+  "stats.year.select": "Statistikjahr",
   "stats.year.books": "Bücher",
   "stats.year.pages": "Seiten",
   "stats.year.pagesValue": "{pages} (bei {known} von {total})",
@@ -188,6 +191,12 @@
   "stats.year.topCategories": "Am meisten gelesen: {list}",
   "stats.year.categoryCount": "{category} {count}",
   "stats.year.wallTitleRated": "{title} · ★ {rating}",
+  "stats.goal.edit": "Leseziel",
+  "stats.goal.remove": "Leseziel entfernen",
+  "stats.goal.progress": "Leseziel: {count} von {target}",
+  "stats.goal.reached": "{count} von {target} · Ziel erreicht",
+  "stats.goal.invalid": "Gib eine positive ganze Zahl ein.",
+  "stats.goal.configMissing": "Colophon/config.json fehlt.",
 
   "stats.reason.author": {
     "one": "{author}: Durchschnitt {avg} bei {count} Buch",

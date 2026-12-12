@@ -215,6 +215,35 @@ test('a changed file is a conflict: nothing is written, --force overwrites only 
   }
 });
 
+test('a forced update preserves reading goals and applies the new installer options', () => {
+  const vault = makeVault(tmp());
+  try {
+    assert.equal(run(vault, '--apply', '--language', 'en').status, 0);
+    const file = path.join(vault, 'Colophon', 'config.json');
+    const readConfig = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+    const readingGoals = { 2026: 12, 2027: 24 };
+    fs.writeFileSync(file, JSON.stringify({ ...readConfig(), readingGoals }, null, 2) + '\n');
+    const result = run(
+      vault,
+      '--apply',
+      '--force',
+      '--language',
+      'de',
+      '--covers',
+      'Reading/Covers',
+    );
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(readConfig(), {
+      language: 'de',
+      paths: { library: 'Books/Library', notes: 'Books/Notes', covers: 'Reading/Covers' },
+      readingGoals,
+    });
+  } finally {
+    cleanup(vault);
+  }
+});
+
 test('a file named Colophon, or a link, blocks the install', () => {
   const vault = makeVault(tmp());
   try {

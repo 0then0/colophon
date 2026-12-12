@@ -114,7 +114,20 @@ test('a config without the new sections works as before', () => {
     covers: 'Img',
   });
   assert.equal(settings.statuses.length, 4);
+  assert.deepEqual(settings.readingGoals, {});
   assert.deepEqual(model.resolve({}).problems, []);
+});
+
+test('reading goals keep valid years when another entry is invalid', () => {
+  const raw = { readingGoals: { 2025: 1.5, 2026: '20', 2027: 24, next: 15 } };
+  const { readingGoals, problems } = model.resolve(raw);
+  assert.deepEqual(readingGoals, { 2027: 24 });
+  assert.deepEqual(problems, [
+    { code: 'notPositiveInteger', path: 'readingGoals.2025' },
+    { code: 'notPositiveInteger', path: 'readingGoals.2026' },
+    { code: 'badGoalYear', path: 'readingGoals.next' },
+  ]);
+  assert.deepEqual(codes({ readingGoals: [] }), ['notObject:readingGoals']);
 });
 
 test('fiction and non-fiction are not topics, other categories are', () => {

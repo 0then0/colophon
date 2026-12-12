@@ -40,13 +40,15 @@ const readJson = async (path) => JSON.parse(await app.vault.adapter.read(path));
 
 // ---- Settings -----------------------------------------------------------------------------
 
+const configPath = `${root}/config.json`;
+
 // Reads config.json. A broken file or a wrong value never stops the page: the affected part falls
 // back to its default and the problem is listed in config.problems (shown by showProblems).
 const loadConfig = async () => {
   let user;
   const failures = [];
   try {
-    user = await readJson(`${root}/config.json`);
+    user = await readJson(configPath);
   } catch (error) {
     const code = error instanceof SyntaxError ? 'invalidJson' : 'readFailed';
     failures.push({ code, path: 'config.json', value: error.message });
@@ -162,6 +164,30 @@ const t = (key, params = {}) => {
     const value = params[name];
     return typeof value === 'number' ? numberFormat.format(value) : String(value);
   });
+};
+
+const saveReadingGoal = async (year, target) => {
+  const file = app.vault.getFileByPath(configPath);
+  if (!file) throw new Error(t('stats.goal.configMissing'));
+  let savedGoals;
+  // Change the latest file contents so writes from other views and settings edits are preserved.
+  await app.vault.process(file, (text) => {
+    const raw = JSON.parse(text);
+    if (!model.isPlainObject(raw)) {
+      throw new Error(t('config.error.notObject', { path: 'config.json' }));
+    }
+    const goals = raw.readingGoals === undefined ? {} : raw.readingGoals;
+    if (!model.isPlainObject(goals)) {
+      throw new Error(t('config.error.notObject', { path: 'readingGoals' }));
+    }
+    if (target === null) delete goals[year];
+    else goals[year] = target;
+    if (Object.keys(goals).length) raw.readingGoals = goals;
+    else delete raw.readingGoals;
+    savedGoals = model.resolve(raw).readingGoals;
+    return JSON.stringify(raw, null, 2) + '\n';
+  });
+  return savedGoals;
 };
 
 // Statuses, formats and categories from config.json with their labels in the current language.
@@ -331,6 +357,8 @@ return {
   keysOfKind: catalog.keysOfKind,
   isTopic: catalog.isTopic,
   showProblems,
+  saveReadingGoal,
+  isPositiveInteger: model.isPositiveInteger,
   isPageNumber: model.isPageNumber,
   readingPageError: model.readingPageError,
   sameReading: model.sameReading,

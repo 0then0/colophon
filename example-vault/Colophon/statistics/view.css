@@ -97,6 +97,50 @@
   font-variant-numeric: tabular-nums;
 }
 
+.rb-goal-editor {
+  min-width: 0;
+}
+
+.rb-goal-editor > summary {
+  color: var(--text-muted);
+  font-size: 0.9em;
+  cursor: pointer;
+}
+
+.rb-goal-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-top: 6px;
+}
+
+.rb-goal-form input {
+  width: 8em;
+  max-width: 100%;
+}
+
+.rb .rb-goal-form button {
+  color: var(--text-accent);
+  font-size: 0.9em;
+}
+
+.rb .rb-goal-form button:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.rb-goal-message {
+  flex-basis: 100%;
+  color: var(--text-error);
+  font-size: 0.9em;
+}
+
+.rb-goal-message:empty,
+.rb-goal-progress:empty {
+  display: none;
+}
+
 .rb-months {
   display: grid;
   grid-template-columns: repeat(12, 1fr);

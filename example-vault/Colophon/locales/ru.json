@@ -31,6 +31,8 @@
   "config.error.invalidJson": "config.json не является корректным JSON: {value}",
   "config.error.readFailed": "Не удалось прочитать config.json: {value}",
   "config.error.notObject": "{path} должно быть объектом.",
+  "config.error.badGoalYear": "Ключом в {path} должен быть календарный год.",
+  "config.error.notPositiveInteger": "{path} должно быть положительным целым числом.",
   "config.error.notArray": "{path} должно быть списком.",
   "config.error.notString": "{path} должно быть текстом.",
   "config.error.notBoolean": "{path} должно быть true или false.",
@@ -204,6 +206,7 @@
     "other": "известно для {known} из {count} книги"
   },
 
+  "stats.year.select": "Год статистики",
   "stats.year.books": "книг",
   "stats.year.pages": "страниц",
   "stats.year.pagesValue": "{pages} (по {known} из {total})",
@@ -217,6 +220,12 @@
   "stats.year.topCategories": "Больше всего: {list}",
   "stats.year.categoryCount": "{category} {count}",
   "stats.year.wallTitleRated": "{title} · ★ {rating}",
+  "stats.goal.edit": "Цель чтения",
+  "stats.goal.remove": "Убрать цель",
+  "stats.goal.progress": "Цель чтения: {count} из {target}",
+  "stats.goal.reached": "{count} из {target} · Цель достигнута",
+  "stats.goal.invalid": "Введите положительное целое число.",
+  "stats.goal.configMissing": "Файл Colophon/config.json отсутствует.",
 
   "stats.reason.author": {
     "one": "{author}: средняя {avg} по {count} книге",

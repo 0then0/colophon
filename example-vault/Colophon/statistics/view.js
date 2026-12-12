@@ -14,6 +14,7 @@ const colophon = await new AsyncFunction('dv', 'root', await dv.app.vault.read(l
 );
 const { app, t, label, number, date, period, state, paths, list, collator } = colophon;
 const { coverFile, joinList, monthNames, kindOf, isTopic } = colophon;
+const { isPositiveInteger, saveReadingGoal } = colophon;
 const { queuePosition, planQueueMove, queueState, snapshotQueue, writeQueue, appendQueue } =
   colophon;
 // The behaviour of a status comes from its kind, so custom statuses count like the built-in ones.
@@ -407,10 +408,154 @@ kpi(
 
 const box = root.createDiv({ cls: 'rb-year' });
 const head = box.createDiv({ cls: 'rb-head' });
-const select = head.createEl('select');
-const years = [...new Set([now, ...events.map((e) => e.year)])].sort((a, b) => b - a);
-for (const y of years) select.createEl('option', { text: String(y), value: String(y) });
+const select = head.createEl('select', { attr: { 'aria-label': t('stats.year.select') } });
+
+// Dataview keeps the container on refresh. Each open Statistics view owns its selection and draft.
+const goalViews = (state.readingGoalViews ??= new Map());
+if (!goalViews.has(dv.container)) {
+  goalViews.set(dv.container, {});
+  dv.component.register(() => goalViews.delete(dv.container));
+}
+const goalView = goalViews.get(dv.container);
+const previous = goalView.snapshot?.();
+let draft = previous?.draft;
+let goals = colophon.config.readingGoals;
+const eventYears = new Set(events.map((e) => e.year));
+const drawYearOptions = (year, keepYear) => {
+  const years = new Set([now, now + 1, ...eventYears, ...Object.keys(goals).map(Number)]);
+  if (keepYear) years.add(year);
+  select.empty();
+  for (const y of [...years].sort((a, b) => b - a)) {
+    select.createEl('option', { text: String(y), value: String(y) });
+  }
+  select.value = String(years.has(year) ? year : now);
+};
+
+const goalEditor = head.createEl('details', { cls: 'rb-goal-editor' });
+const goalToggle = goalEditor.createEl('summary', { text: t('stats.goal.edit') });
+const goalForm = goalEditor.createEl('form', { cls: 'rb-goal-form', attr: { novalidate: '' } });
+const goalInput = goalForm.createEl('input', {
+  attr: { type: 'number', min: '1', step: '1', 'aria-label': t('stats.goal.edit') },
+});
+const goalSave = goalForm.createEl('button', { text: t('form.save'), attr: { type: 'submit' } });
+const goalRemove = goalForm.createEl('button', {
+  text: t('stats.goal.remove'),
+  attr: { type: 'button' },
+});
+const goalMessage = goalForm.createDiv({ cls: 'rb-goal-message', attr: { role: 'alert' } });
+// Keep form interactions inside the Dataview block in Live Preview.
+for (const name of [
+  'mousedown',
+  'click',
+  'keydown',
+  'keyup',
+  'keypress',
+  'beforeinput',
+  'paste',
+  'cut',
+  'copy',
+]) {
+  goalEditor.addEventListener(name, (event) => event.stopPropagation());
+}
+
 const summary = head.createDiv({ cls: 'rb-summary' });
+const stat = (caption) => {
+  const s = summary.createEl('span');
+  s.appendText(caption + ' ');
+  return s.createEl('strong');
+};
+const yearBooks = stat(t('stats.year.books'));
+const goalProgress = summary.createSpan({ cls: 'rb-goal-progress', attr: { role: 'status' } });
+const yearPages = stat(t('stats.year.pages'));
+const yearRating = stat(t('stats.year.avgRating'));
+
+let completedReads = 0;
+const resetGoalValidation = () => {
+  goalInput.removeAttribute('aria-invalid');
+  goalMessage.setText('');
+};
+const closeGoalEditor = () => {
+  draft = undefined;
+  resetGoalValidation();
+  goalEditor.open = false;
+};
+const drawGoal = () => {
+  const target = goals[select.value];
+  const value = draft ?? (target === undefined ? '' : String(target));
+  if (goalInput.value !== value) goalInput.value = value;
+  goalRemove.hidden = target === undefined;
+  goalProgress.setText(
+    target === undefined
+      ? ''
+      : t(completedReads >= target ? 'stats.goal.reached' : 'stats.goal.progress', {
+          count: completedReads,
+          target,
+        }),
+  );
+};
+
+const goalControls = [select, goalInput, goalSave, goalRemove];
+const setGoalBusy = (busy) => {
+  for (const control of goalControls) control.disabled = busy;
+};
+goalView.snapshot = () => ({
+  year: +select.value,
+  open: goalEditor.open,
+  draft: goalEditor.open ? draft : undefined,
+});
+goalView.applyGoals = (saved) => {
+  goals = saved;
+  drawYearOptions(+select.value, true);
+  drawGoal();
+};
+// The write can finish after a refresh replaced the form. Finish in the latest renderer.
+goalView.finish = (error) => {
+  setGoalBusy(false);
+  if (error) {
+    goalEditor.open = true;
+    goalMessage.setText(t('error.saveFailed', { message: error.message }));
+  } else {
+    closeGoalEditor();
+    goalToggle.focus({ preventScroll: true });
+  }
+};
+const updateGoal = async (target) => {
+  if (goalView.saving) return;
+  if (target !== null && !isPositiveInteger(target)) {
+    goalInput.setAttr('aria-invalid', 'true');
+    goalMessage.setText(t('stats.goal.invalid'));
+    goalInput.focus();
+    return;
+  }
+  resetGoalValidation();
+  goalView.saving = true;
+  setGoalBusy(true);
+  try {
+    const saved = await saveReadingGoal(+select.value, target);
+    goalView.finish();
+    for (const view of goalViews.values()) view.applyGoals(saved);
+  } catch (error) {
+    goalView.finish(error);
+  } finally {
+    goalView.saving = false;
+  }
+};
+goalInput.addEventListener('input', () => {
+  draft = goalInput.value;
+  resetGoalValidation();
+});
+goalEditor.addEventListener('toggle', () => {
+  if (goalEditor.open || goalView.saving) return;
+  closeGoalEditor();
+  drawGoal();
+});
+goalForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+  return updateGoal(/^\d+$/.test(goalInput.value) ? Number(goalInput.value) : NaN);
+});
+goalRemove.addEventListener('click', () => updateGoal(null));
+
 const chart = box.createDiv({ cls: 'rb-months' });
 const yearCats = box.createDiv({ cls: 'rb-cats' });
 const wall = box.createDiv({ cls: 'rb-wall' });
@@ -431,15 +576,10 @@ function drawYear(y) {
     .filter((e) => e.last)
     .map((e) => e.p.pages)
     .filter((x) => typeof x === 'number');
-  summary.empty();
-  const stat = (caption, value) => {
-    const s = summary.createEl('span');
-    s.appendText(caption + ' ');
-    s.createEl('strong', { text: value });
-  };
-  stat(t('stats.year.books'), number(ev.length));
-  stat(
-    t('stats.year.pages'),
+  completedReads = ev.length;
+  yearBooks.setText(number(completedReads));
+  drawGoal();
+  yearPages.setText(
     pg.length
       ? t('stats.year.pagesValue', {
           pages: pg.reduce((s, x) => s + x, 0),
@@ -448,7 +588,7 @@ function drawYear(y) {
         })
       : NONE,
   );
-  stat(t('stats.year.avgRating'), fmt(avg(r), 2));
+  yearRating.setText(fmt(avg(r), 2));
   chart.empty();
   const perMonth = MONTHS_SHORT.map((_, i) => ev.filter((e) => e.month === i + 1));
   const max = Math.max(1, ...perMonth.map((c) => c.length));
@@ -525,9 +665,11 @@ function drawYear(y) {
     else item.createSpan({ text: nameOf(e.p) });
   }
 }
-// The block is redrawn when the vault changes; the chosen year must not reset.
-select.value = String(years.includes(state.statsYear) ? state.statsYear : now);
+drawYearOptions(previous?.year ?? state.statsYear, Boolean(previous));
+goalEditor.open = previous?.open ?? false;
+setGoalBusy(Boolean(goalView.saving));
 select.addEventListener('change', () => {
+  closeGoalEditor();
   state.statsYear = +select.value;
   drawYear(+select.value);
 });

@@ -153,6 +153,8 @@ const paths = {
 };
 const templates = folder('templates', options.templates, 'Templates');
 const config = { language, paths };
+const configPath = 'Colophon/config.json';
+const configContent = (value) => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
 const settings = model.resolve(config);
 if (settings.problems.length)
   fail(`the chosen settings are not valid: ${JSON.stringify(settings.problems)}`);
@@ -205,10 +207,10 @@ addDir(paths.covers);
 
 for (const file of walk(source)) {
   const rel = `Colophon/${path.relative(source, file).split(path.sep).join('/')}`;
-  if (rel === 'Colophon/config.json') continue;
+  if (rel === configPath) continue;
   addFile(rel, fs.readFileSync(file), 'Colophon');
 }
-addFile('Colophon/config.json', Buffer.from(`${JSON.stringify(config, null, 2)}\n`), 'Colophon');
+addFile(configPath, configContent(config), 'Colophon');
 
 const booksRoot =
   path.posix.dirname(paths.library) === '.' ? '' : path.posix.dirname(paths.library);
@@ -277,7 +279,21 @@ for (const item of items) {
   } else if (!stat.isFile()) {
     item.state = 'blocked';
     item.blocked = `${item.rel} exists and is a folder`;
-  } else item.state = fs.readFileSync(item.target).equals(item.content) ? 'same' : 'differs';
+  } else {
+    const installed = fs.readFileSync(item.target);
+    if (item.rel === configPath) {
+      let existing;
+      try {
+        existing = JSON.parse(installed.toString('utf8'));
+      } catch {
+        // A forced update can still replace a config file with invalid JSON.
+      }
+      const { readingGoals = {} } = model.resolve(existing);
+      if (Object.keys(readingGoals).length)
+        item.content = configContent({ ...config, readingGoals });
+    }
+    item.state = installed.equals(item.content) ? 'same' : 'differs';
+  }
 }
 
 const count = (state) => items.filter((i) => !i.dir && i.state === state).length;

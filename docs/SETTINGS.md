@@ -19,6 +19,17 @@ Colophon is configured in one file, [`Colophon/config.json`](../example-vault/Co
 - `paths.notes`: notes about a series. A note with the same `series` property as a book is linked from the series panel.
 - `paths.covers`: where cover images live. The edit form suggests files from this folder.
 
+## Annual reading goals
+
+In **Statistics**, choose a year and open **Reading goal** beside the year selector. Enter a positive whole number and
+select **Save**. Use **Remove goal** to clear the goal for the selected year. Next year is available before it has any
+completed reads.
+
+Progress appears beside the annual book count and uses the same dated completions, including rereads. A book finished in
+January counts toward that year's goal even if it was started in December.
+
+Statistics saves goals in the optional `readingGoals` object in `Colophon/config.json`, for example `{"2027": 24}`.
+
 ## Your own statuses, formats and categories
 
 Three optional lists replace the built-in values. Leave a list out to keep the built-in one. Each item is either a key

@@ -31,6 +31,8 @@
   "config.error.invalidJson": "config.json não é um JSON válido: {value}",
   "config.error.readFailed": "Não foi possível ler config.json: {value}",
   "config.error.notObject": "{path} deve ser um objeto.",
+  "config.error.badGoalYear": "{path} deve usar um ano como chave.",
+  "config.error.notPositiveInteger": "{path} deve ser um número inteiro positivo.",
   "config.error.notArray": "{path} deve ser uma lista.",
   "config.error.notString": "{path} deve ser texto.",
   "config.error.notBoolean": "{path} deve ser true ou false.",
@@ -180,6 +182,7 @@
     "other": "conhecidas em {known} de {count} livros"
   },
 
+  "stats.year.select": "Ano das estatísticas",
   "stats.year.books": "livros",
   "stats.year.pages": "páginas",
   "stats.year.pagesValue": "{pages} (de {known} de {total})",
@@ -188,6 +191,12 @@
   "stats.year.topCategories": "Mais lidos: {list}",
   "stats.year.categoryCount": "{category} {count}",
   "stats.year.wallTitleRated": "{title} · ★ {rating}",
+  "stats.goal.edit": "Meta de leitura",
+  "stats.goal.remove": "Remover meta",
+  "stats.goal.progress": "Meta de leitura: {count} de {target}",
+  "stats.goal.reached": "{count} de {target} · Meta alcançada",
+  "stats.goal.invalid": "Digite um número inteiro positivo.",
+  "stats.goal.configMissing": "O arquivo Colophon/config.json está ausente.",
 
   "stats.reason.author": {
     "one": "{author}: média {avg} em {count} livro",

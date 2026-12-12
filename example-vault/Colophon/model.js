@@ -43,13 +43,14 @@ const ITEM_FIELDS = {
   formats: ['key', 'labels'],
   categories: ['key', 'labels', 'topic'],
 };
-const TOP_LEVEL = ['language', 'paths', 'statuses', 'formats', 'categories'];
+const TOP_LEVEL = ['language', 'paths', 'statuses', 'formats', 'categories', 'readingGoals'];
 const KEY_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N}_-]*$/u;
 const MAX_KEY_LENGTH = 64;
 
 const trimSlashes = (s) => String(s).replace(/^\/+|\/+$/g, '');
 const normalizeTag = (tag) => String(tag).replace(/_/g, '-').toLowerCase();
 const isPlainObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+const isPositiveInteger = (value) => Number.isSafeInteger(value) && value > 0;
 
 // ---- Settings ------------------------------------------------------------------------------
 
@@ -160,6 +161,21 @@ const parseList = (list, raw, problems) => {
   return problems.length > before ? defaultEntries(list) : entries;
 };
 
+const parseReadingGoals = (raw = {}, problems) => {
+  const goals = {};
+  if (!isPlainObject(raw)) {
+    problems.push({ code: 'notObject', path: 'readingGoals' });
+    return goals;
+  }
+  for (const [year, target] of Object.entries(raw)) {
+    const path = `readingGoals.${year}`;
+    if (!/^(?:0|[1-9]\d{0,3})$/.test(year)) problems.push({ code: 'badGoalYear', path });
+    else if (!isPositiveInteger(target)) problems.push({ code: 'notPositiveInteger', path });
+    else goals[year] = target;
+  }
+  return goals;
+};
+
 // Turns the parsed content of config.json into settings. Never throws: whatever is invalid is
 // reported in `problems` and replaced by its default value, so a page can still be drawn.
 const resolve = (raw) => {
@@ -202,7 +218,8 @@ const resolve = (raw) => {
     lists[list] =
       user[list] === undefined ? defaultEntries(list) : parseList(list, user[list], problems);
   }
-  return { language, paths, ...lists, problems };
+  const readingGoals = parseReadingGoals(user.readingGoals, problems);
+  return { language, paths, ...lists, readingGoals, problems };
 };
 
 // Message key and parameters of a problem; the caller has the translation function.
@@ -267,13 +284,11 @@ const catalog = (settings, locale, lookup) => {
   };
 };
 
-const isPageNumber = (value) => Number.isSafeInteger(value) && value > 0;
-
 // An omitted position is valid. Only a positive whole page count sets an upper bound.
 const readingPageError = (position, pages) => {
   if (position == null) return null;
-  if (!isPageNumber(position)) return 'integer';
-  if (isPageNumber(pages) && position > pages) return 'pastEnd';
+  if (!isPositiveInteger(position)) return 'integer';
+  if (isPositiveInteger(pages) && position > pages) return 'pastEnd';
   return null;
 };
 
@@ -491,7 +506,9 @@ return {
   problemMessage,
   labelOf,
   catalog,
-  isPageNumber,
+  isPlainObject,
+  isPositiveInteger,
+  isPageNumber: isPositiveInteger,
   readingPageError,
   sameReading,
   toUtcDate,

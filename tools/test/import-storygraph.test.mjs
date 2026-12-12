@@ -46,6 +46,7 @@ const setup = (t, rows) => {
   const body = rows.map((row) => HEADER.map((name) => quote(row[name] ?? '')).join(','));
   fs.writeFileSync(csv, [HEADER.join(','), ...body, ''].join('\r\n'));
   return {
+    dir,
     out,
     run: (...args) => {
       const result = spawnSync(process.execPath, [script, csv, '--out', out, ...args], {
@@ -104,10 +105,16 @@ class Element {
     this.listeners[name] = handler;
   }
 
-  setAttr() {}
+  setAttr(name, value) {
+    (this.options.attr ??= {})[name] = value;
+  }
+  removeAttribute(name) {
+    delete this.options.attr?.[name];
+  }
   setText(text) {
     this.options.text = text;
   }
+  focus() {}
   appendText() {}
   toggle() {}
   toggleClass() {}
@@ -136,15 +143,23 @@ const dvDate = (iso) => {
   };
 };
 
-const statistics = async (bookNotes) => {
+const statistics = async (
+  bookNotes,
+  configFile,
+  { window = {}, container = new Element('div') } = {},
+) => {
   const pages = bookNotes.map(({ file, data }) => ({
     ...data,
     file: { path: file },
     started: data.started && dvDate(data.started),
     finished: data.finished && dvDate(data.finished),
   }));
-  const readColophon = (file) => read(path.join(COLOPHON, file.replace(/^Colophon\//, '')));
-  const container = new Element('div');
+  const config = { path: 'Colophon/config.json' };
+  const readColophon = (file) =>
+    configFile && file === config.path
+      ? read(configFile)
+      : read(path.join(COLOPHON, file.replace(/^Colophon\//, '')));
+  container.empty();
   const dv = {
     container,
     component: { register() {} },
@@ -160,6 +175,11 @@ const statistics = async (bookNotes) => {
         read: (file) => readColophon(file.path),
         getMarkdownFiles: () => [],
         getAbstractFileByPath: () => null,
+        getFileByPath: (file) => (configFile && file === config.path ? config : null),
+        process: async (file, edit) => {
+          assert.equal(file, config);
+          fs.writeFileSync(configFile, edit(read(configFile)));
+        },
       },
     },
     date: () => dvDate('2025-01-01'),
@@ -170,21 +190,21 @@ const statistics = async (bookNotes) => {
   };
   await vm.runInNewContext(`(async () => {\n${readColophon('statistics/view.js')}\n})()`, {
     dv,
-    window: {},
+    window,
     document: { getElementById: () => ({}) },
   });
   return container;
 };
 
 test('two completed reads appear once each in the annual statistics', async (t) => {
-  const { out, run } = setup(t, [
+  const { dir, out, run } = setup(t, [
     {
       Title: 'Through the Looking-Glass',
       Authors: 'Lewis Carroll, John Tenniel',
       'ISBN/UID': '9780141439761',
       'Read Status': 'read',
-      'Last Date Read': '2023/02/03',
-      'Dates Read': '2023/01/04-2023/02/03, 2021/11/12-2021/12/23',
+      'Last Date Read': '2023/01/03',
+      'Dates Read': '2022/12/04-2023/01/03, 2021/11/12-2021/12/23',
       'Read Count': '2',
       'Star Rating': '4.5',
     },
@@ -200,29 +220,157 @@ test('two completed reads appear once each in the annual statistics', async (t) 
   assert.equal(data.isbn13, '9780141439761');
   assert.equal(data.rating, 4.5);
   assert.equal(data.status, 'finished');
-  assert.equal(data.started, '2023-01-04');
-  assert.equal(data.finished, '2023-02-03');
+  assert.equal(data.started, '2022-12-04');
+  assert.equal(data.finished, '2023-01-03');
   assert.equal(data.reread_count, 1);
   assert.equal(historyCount(text), 1);
   assert.match(text, /^## Reading history\n\n- 2021-11-12 → 2021-12-23$/m);
 
-  const view = await statistics(bookNotes);
+  const configFile = path.join(dir, 'config.json');
+  fs.writeFileSync(configFile, JSON.stringify({ readingGoals: { 2021: 1, 2022: 1, 2023: 2 } }));
+  const view = await statistics(bookNotes, configFile);
   const selector = view.find('rb-head').children.find(({ tag }) => tag === 'select');
   assert.deepEqual(
     selector.children.map((option) => option.options.text),
-    ['2025', '2023', '2021'],
+    ['2026', '2025', '2023', '2022', '2021'],
   );
-  for (const year of ['2021', '2023']) {
+  for (const [year, count, progress] of [
+    ['2021', 1, '1 of 1 · Goal reached'],
+    ['2022', 0, 'Reading goal: 0 of 1'],
+    ['2023', 1, 'Reading goal: 1 of 2'],
+  ]) {
     selector.value = year;
     selector.listeners.change();
     const [reads] = view.find('rb-summary').children;
-    assert.equal(reads.children[0].options.text, '1', year);
+    assert.equal(reads.children[0].options.text, String(count), year);
+    assert.equal(view.find('rb-goal-progress').options.text, progress, year);
     assert.deepEqual(
       view.find('rb-wall').children.map((button) => button.children[0].options.text),
-      [data.title],
+      count ? [data.title] : [],
       year,
     );
   }
+});
+
+test('reading goals can be set for an empty year, edited independently and removed', async (t) => {
+  const { dir, out, run } = setup(t, [
+    {
+      Title: 'Through the Looking-Glass',
+      Authors: 'Lewis Carroll',
+      'Read Status': 'read',
+      'Last Date Read': '2025/03/20',
+      'Dates Read': '2025/03/15-2025/03/20, 2025/01/07-2025/01/12',
+      'Read Count': '2',
+    },
+    { Title: 'Alice’s Adventures in Wonderland', Authors: 'Lewis Carroll', 'Read Status': 'read' },
+  ]);
+  run('--apply');
+  const bookNotes = notes(out);
+  assert.equal(bookNotes.length, 2);
+  const configFile = path.join(dir, 'config.json');
+  const settings = { language: 'en', paths: { covers: 'Custom covers' }, _comment: 'Keep this' };
+  fs.writeFileSync(configFile, JSON.stringify(settings));
+  const view = await statistics(bookNotes, configFile);
+  const select = view.find('rb-head').children.find(({ tag }) => tag === 'select');
+  const [reads] = view.find('rb-summary').children;
+  const progress = view.find('rb-goal-progress');
+  const form = view.find('rb-goal-form');
+  const input = form.children.find(({ tag }) => tag === 'input');
+  const remove = form.children.find(({ options }) => options.text === english['stats.goal.remove']);
+  const chooseYear = (year) => {
+    select.value = year;
+    select.listeners.change();
+  };
+  const submit = (value) => {
+    input.value = value;
+    input.listeners.input();
+    return form.listeners.submit({ preventDefault() {}, stopPropagation() {} });
+  };
+  const saved = () => JSON.parse(read(configFile));
+
+  assert.equal(select.value, '2025');
+  assert.equal(progress.options.text, '');
+  chooseYear('2026');
+  assert.equal(reads.children[0].options.text, '0');
+  assert.equal(remove.hidden, true);
+  await submit('4');
+  assert.equal(progress.options.text, 'Reading goal: 0 of 4');
+  assert.deepEqual(saved(), { ...settings, readingGoals: { 2026: 4 } });
+
+  const before = read(configFile);
+  for (const invalid of [
+    '',
+    'words',
+    '0',
+    '-1',
+    '1.5',
+    '1.0000000000000001',
+    '1e2',
+    '9007199254740992',
+  ]) {
+    await submit(invalid);
+    assert.equal(input.options.attr['aria-invalid'], 'true', invalid);
+    assert.equal(view.find('rb-goal-message').options.text, english['stats.goal.invalid'], invalid);
+    assert.equal(read(configFile), before, invalid);
+  }
+
+  chooseYear('2025');
+  assert.equal(reads.children[0].options.text, '2');
+  await submit('3');
+  assert.equal(progress.options.text, 'Reading goal: 2 of 3');
+  const changedSettings = { ...settings, _comment: 'Changed since Statistics opened' };
+  fs.writeFileSync(configFile, JSON.stringify({ ...saved(), ...changedSettings }));
+  await submit('1');
+  assert.equal(progress.options.text, '2 of 1 · Goal reached');
+  assert.deepEqual(saved(), { ...changedSettings, readingGoals: { 2025: 1, 2026: 4 } });
+
+  chooseYear('2026');
+  assert.equal(input.value, '4');
+  await remove.listeners.click();
+  assert.equal(progress.options.text, '');
+  assert.equal(remove.hidden, true);
+  assert.deepEqual(saved(), { ...changedSettings, readingGoals: { 2025: 1 } });
+  chooseYear('2025');
+  assert.equal(progress.options.text, '2 of 1 · Goal reached');
+  for (const note of bookNotes) assert.equal(read(note.file), note.text);
+});
+
+test('open Statistics views show goal changes and keep their draft through a refresh', async (t) => {
+  const { dir } = setup(t, []);
+  const configFile = path.join(dir, 'config.json');
+  fs.writeFileSync(configFile, JSON.stringify({ readingGoals: { 2025: 2, 2026: 3 } }));
+  const window = {};
+  const left = await statistics([], configFile, { window });
+  const right = await statistics([], configFile, { window });
+  const selectYear = (view, year) => {
+    const select = view.find('rb-head').children.find(({ tag }) => tag === 'select');
+    select.value = year;
+    select.listeners.change();
+  };
+  const typeGoal = (view, value) => {
+    view.find('rb-goal-editor').open = true;
+    const form = view.find('rb-goal-form');
+    const input = form.children.find(({ tag }) => tag === 'input');
+    input.value = value;
+    input.listeners.input();
+    return form;
+  };
+
+  selectYear(left, '2026');
+  selectYear(right, '2026');
+  const rightForm = typeGoal(right, '19');
+  const leftForm = typeGoal(left, '6');
+  await leftForm.listeners.submit({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(right.find('rb-goal-progress').options.text, 'Reading goal: 0 of 6');
+  assert.equal(rightForm.children.find(({ tag }) => tag === 'input').value, '19');
+
+  selectYear(left, '2025');
+  await statistics([], configFile, { window, container: right });
+  const rightYear = right.find('rb-head').children.find(({ tag }) => tag === 'select');
+  assert.equal(rightYear.value, '2026');
+  assert.equal(right.find('rb-goal-editor').open, true);
+  assert.equal(right.find('rb-goal-form').children.find(({ tag }) => tag === 'input').value, '19');
+  assert.equal(right.find('rb-goal-progress').options.text, 'Reading goal: 0 of 6');
 });
 
 test('keeps confirmed dates for open and end-only reads and reports missing or incompatible data', (t) => {

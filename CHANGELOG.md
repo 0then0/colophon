@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Set a reading goal for a year in Statistics. Progress counts the year's dated completions, including rereads.
+
 ## [0.11.0] - 2026-12-03
 
 ### Added

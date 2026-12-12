@@ -86,8 +86,9 @@ import logic from it.
 Unpack the new archive and run the installer again with the same options as before. New files are created. Files that
 differ from the new version are listed as conflicts and nothing is written until you add `--force`.
 
-`--force` also rewrites `Colophon/config.json` from the options on the command line. If you edited that file by hand,
-for example to add your own statuses, formats or categories, keep a copy and restore your additions after the update.
+`--force` uses the command-line options for the language and folders in `Colophon/config.json` and preserves reading
+goals saved in Statistics. If you added your own statuses, formats or categories, keep a copy of the file and restore
+your additions after the update. Keep the existing `config.json` when updating by copying the `Colophon` folder manually.
 Other files that you changed yourself (the template, `Library.base`) are overwritten in the same way; use the
 `--skip-*` options to leave them out. Your book notes are never touched.
 

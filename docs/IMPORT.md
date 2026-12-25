@@ -277,12 +277,15 @@ Personal notes, reviews, covers, start dates and the full reading history stay i
 Covers are ordinary image files that you provide; nothing downloads them for you. Put them in the covers folder from
 [Settings](SETTINGS.md) and set the `cover` property of the book, by hand or in the edit form.
 
-The repository has a script that shrinks oversized JPEG covers. It needs Python 3.11 or newer; run it from a clone of
-the repository:
+The cover script needs Python 3.11 or newer and Pillow. Download `compress-book-covers.py` separately from
+[release v0.13.0](https://github.com/0then0/colophon/releases/tag/v0.13.0) or run it from a repository clone:
 
 ```bash
 # Dry run: prints what would be saved, changes nothing
 uv run --group covers tools/user/compress-book-covers.py path/to/covers
+
+# Estimate savings including JPEGs that already fit
+uv run --group covers tools/user/compress-book-covers.py path/to/covers --recompress --quality 95 --min-saving-percent 20
 
 # Shrink in place; each original is copied to the folder given in --originals first
 uv run --group covers tools/user/compress-book-covers.py path/to/covers --apply --originals path/to/originals
@@ -290,5 +293,10 @@ uv run --group covers tools/user/compress-book-covers.py path/to/covers --apply 
 
 The script uses [Pillow](https://pillow.readthedocs.io/), which `uv` installs for you; without uv run `pip install pillow`
 and start the script with Python. No ffmpeg or other program is needed. It works on macOS, Linux and Windows, keeps every
-file name, skips images that are already within 800 by 1200 pixels, and refuses to keep the originals inside the covers
+file name, by default skips images that fit within 800 by 1200 pixels, and refuses to keep the originals inside the covers
 folder. CMYK files are reported and left alone. Only `.jpg` and `.jpeg` files are processed.
+
+With `--recompress`, the script also considers covers within the size limit if their JPEG quantization is finer
+than the requested quality. This is a lossy operation. The script preserves chroma sampling, skips unsupported
+sampling and requires at least 16 KiB of savings per file in this mode. The optional `--min-saving-percent`
+threshold applies to all replacements. Review the dry run before adding `--apply --originals path/to/originals`.

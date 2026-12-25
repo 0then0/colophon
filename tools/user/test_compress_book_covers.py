@@ -12,8 +12,9 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from PIL import Image
+from PIL import Image, JpegImagePlugin
 
 SCRIPT = Path(__file__).with_name("compress-book-covers.py")
 spec = importlib.util.spec_from_file_location("compress_book_covers", SCRIPT)
@@ -70,6 +71,8 @@ class CompressCoversTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.covers.iterdir()), ["big.jpg", "small.jpg"])
 
     def test_apply_shrinks_big_file_and_keeps_original(self):
+        unrelated = self.covers / "big.jpg.tmp-cover"
+        unrelated.write_bytes(b"keep")
         original = self.big.read_bytes()
         small_before = self.small.read_bytes()
         code, _ = run(str(self.covers), "--apply", "--originals", str(self.originals))
@@ -79,7 +82,11 @@ class CompressCoversTest(unittest.TestCase):
         self.assertEqual(size_of(self.big), (800, 1200))
         self.assertEqual(self.small.read_bytes(), small_before)
         self.assertFalse((self.originals / "small.jpg").exists())
-        self.assertEqual(sorted(p.name for p in self.covers.iterdir()), ["big.jpg", "small.jpg"])
+        self.assertEqual(unrelated.read_bytes(), b"keep")
+        self.assertEqual(
+            sorted(p.name for p in self.covers.iterdir()),
+            ["big.jpg", "big.jpg.tmp-cover", "small.jpg"],
+        )
 
     def test_second_run_is_a_no_op_and_keeps_first_original(self):
         original = self.big.read_bytes()
@@ -113,6 +120,113 @@ class CompressCoversTest(unittest.TestCase):
         code, output = run(str(self.covers))
         self.assertEqual(code, 1)
         self.assertIn("broken.jpg: cannot read image", output)
+
+    def test_recompress_preserves_color_sampling_and_stops_at_target_quality(self):
+        detailed = self.covers / "detailed.jpg"
+        img = Image.frombytes("RGB", (300, 450), os.urandom(300 * 450 * 3))
+        img = img.resize((600, 900), Image.Resampling.NEAREST)
+        img.save(detailed, "JPEG", quality=100, subsampling=0)
+        before = detailed.read_bytes()
+        code, _ = run(
+            str(self.covers),
+            "--recompress",
+            "--quality",
+            "95",
+            "--min-saving-percent",
+            "20",
+            "--apply",
+            "--originals",
+            str(self.originals),
+        )
+        self.assertEqual(code, 0)
+        self.assertLess(detailed.stat().st_size, len(before) * 0.8)
+        self.assertEqual((self.originals / detailed.name).read_bytes(), before)
+        with Image.open(detailed) as image:
+            self.assertEqual(image.size, (600, 900))
+            self.assertEqual(JpegImagePlugin.get_sampling(image), 0)
+        compressed = detailed.read_bytes()
+        run(
+            str(self.covers),
+            "--recompress",
+            "--quality",
+            "95",
+            "--min-saving-percent",
+            "20",
+            "--apply",
+            "--originals",
+            str(self.originals),
+        )
+        self.assertEqual(detailed.read_bytes(), compressed)
+        self.assertEqual((self.originals / detailed.name).read_bytes(), before)
+
+    def test_recompress_leaves_coarser_fitting_jpeg_untouched(self):
+        Image.new("RGB", (400, 600), "red").save(self.small, "JPEG", quality=85)
+        before = self.small.read_bytes()
+        code, _ = run(
+            str(self.covers),
+            "--recompress",
+            "--quality",
+            "95",
+            "--apply",
+            "--originals",
+            str(self.originals),
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.small.read_bytes(), before)
+        self.assertFalse((self.originals / self.small.name).exists())
+
+    def test_shared_table_is_checked_against_chroma_limits(self):
+        # At quality 95, coefficient 53 allows 12 for luminance but only 10 for chroma.
+        table = [1] * 64
+        table[53] = 12
+        image = Image.frombytes("RGB", (400, 600), os.urandom(400 * 600 * 3))
+        image.save(self.small, "JPEG", qtables=[table])
+        before = self.small.read_bytes()
+        code, _ = run(
+            str(self.covers),
+            "--recompress",
+            "--quality",
+            "95",
+            "--apply",
+            "--originals",
+            str(self.originals),
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.small.read_bytes(), before)
+        self.assertFalse((self.originals / self.small.name).exists())
+
+    def test_unknown_sampling_never_falls_back_to_encoder_default(self):
+        before = self.small.read_bytes()
+        with patch.object(JpegImagePlugin, "get_sampling", return_value=-1):
+            code, output = run(
+                str(self.covers), "--recompress", "--apply", "--originals", str(self.originals)
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("small.jpg: could not re-encode", output)
+        self.assertEqual(self.small.read_bytes(), before)
+        self.assertFalse(self.originals.exists())
+
+    def test_recompress_requires_both_savings_thresholds(self):
+        make_jpeg(self.small, 60, 60)
+        before = self.small.read_bytes()
+        args = [str(self.covers), "--recompress", "--apply", "--originals", str(self.originals)]
+        code, _ = run(*args, "--min-saving-percent", "99")
+        self.assertEqual(code, 0)
+        self.assertFalse(self.originals.exists())
+        code, _ = run(*args)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.small.read_bytes(), before)
+        self.assertFalse((self.originals / self.small.name).exists())
+
+    def test_non_jpeg_with_jpg_extension_is_not_converted(self):
+        disguised = self.covers / "webp.jpg"
+        Image.new("RGB", (1000, 1500), "blue").save(disguised, "WEBP")
+        before = disguised.read_bytes()
+        code, output = run(str(self.covers), "--apply", "--originals", str(self.originals))
+        self.assertEqual(code, 0)
+        self.assertIn("Non-JPEG files skipped: 1", output)
+        self.assertEqual(disguised.read_bytes(), before)
+        self.assertFalse((self.originals / disguised.name).exists())
 
     def test_apply_requires_originals(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:

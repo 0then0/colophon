@@ -26,11 +26,24 @@ const engine = await colophon.loadImport();
 const { shared, LIMITS, SERVICES } = engine;
 const PAGE = 50; // rows of a list shown at first and added by "Show more"
 
+const summary = (result) =>
+  result.service === 'Goodreads' && result.updated
+    ? t('import.result.goodreads', {
+        created: result.created.length,
+        updated: result.updated.length,
+        skipped:
+          result.skipped.length +
+          result.changed.length +
+          result.skippedDuplicates.length +
+          result.existing.length,
+      })
+    : t('import.result.summary', { created: result.created.length, total: result.total });
+
 // One session per block. Dataview keeps the container when it redraws, so the session is found
 // again; it is closed when the note or the pane goes away.
 const views = (shared.views ??= new WeakMap());
 let entry = views.get(dv.container);
-if (!entry?.session.chooseDuplicate) {
+if (!entry?.session.chooseUpdate) {
   // An update can replace the view while a session from the previous version is still open.
   entry?.detach?.();
   if (entry && shared.run?.session !== entry.session) entry.session.close();
@@ -46,11 +59,13 @@ if (!entry?.session.chooseDuplicate) {
       finished: (result) => {
         if (typeof Notice !== 'function') return;
         new Notice(
-          t('import.notice', {
-            source: result.service,
-            created: result.created.length,
-            total: result.total,
-          }),
+          result.service === 'Goodreads'
+            ? summary(result)
+            : t('import.notice', {
+                source: result.service,
+                created: result.created.length,
+                total: result.total,
+              }),
           8000,
         );
       },
@@ -217,9 +232,14 @@ const drawResult = (result) => {
   };
   box.createEl('p', {
     cls: 'ci-result-main',
-    text: t('import.result.summary', { created: result.created.length, total: result.total }),
+    text: summary(result),
   });
   group('import.result.created', result.created);
+  group('import.result.updated', result.updated ?? []);
+  group('import.result.changed', result.changed ?? []);
+  group('import.result.skipped', result.skipped ?? [], (book) =>
+    t(book.title === undefined ? 'import.row' : 'import.rowTitled', book),
+  );
   group('import.result.duplicatesSkipped', result.skippedDuplicates ?? [], (book) =>
     t('import.rowTitled', book),
   );
@@ -231,7 +251,10 @@ const drawResult = (result) => {
   if (result.notAttempted) {
     box.createEl('p', { text: t('import.result.notAttempted', { count: result.notAttempted }) });
   }
-  if (result.created.length < result.total) box.createEl('p', { text: t('import.result.rerun') });
+  if (result.created.length + (result.updated?.length ?? 0) < result.total)
+    box.createEl('p', {
+      text: t(result.service === 'Goodreads' ? 'import.update.refresh' : 'import.result.rerun'),
+    });
   button(box, t('import.result.dismiss'), 'dismiss', () => engine.dismiss());
 };
 
@@ -447,7 +470,7 @@ const drawPreview = (plan) => {
   fact(t('import.rows'), number(plan.rows));
 
   const ambiguous = plan.skipped.filter((row) => row.kind === 'ambiguous').length;
-  // Goodreads rows have one id each, so no row can be ambiguous.
+  // StoryGraph reports ambiguous rows separately.
   const ambiguity = plan.service !== 'goodreads';
   const counts = body.createDiv({ cls: ambiguity ? 'ci-counts' : 'ci-counts is-three' });
   const count = (value, caption) => {
@@ -459,6 +482,28 @@ const drawPreview = (plan) => {
   count(plan.known.length, t('import.count.known'));
   if (ambiguity) count(ambiguous, t('import.count.ambiguous'));
   count(plan.skipped.length - ambiguous, t('import.count.invalid'));
+
+  if (plan.updates.size) {
+    body.createEl('h3', { text: t('import.update.title') });
+    const status = (key) => {
+      const name = label('status', key);
+      return name === key ? key : `${name} (${key})`;
+    };
+    limited(body, [...plan.updates.values()], 'updates', (li, book) => {
+      const { id, title, path, previousStatus, previousFinished } = book;
+      const check = checkbox(li, title, `update-${id}`, plan.selected.has(id), (on) =>
+        session.chooseUpdate(id, on),
+      );
+      check.disabled = !!shared.run;
+      li.createDiv({ cls: 'ci-book-file', text: t('import.knownNote', { path }) });
+      for (const [field, before, after] of [
+        ['field.status', status(previousStatus), status(book.status)],
+        ['field.finished', previousFinished || t('import.update.empty'), book.finished],
+      ]) {
+        li.createDiv({ text: t('import.update.change', { field: t(field), before, after }) });
+      }
+    });
+  }
 
   const duplicates = plan.fresh.filter((book) => plan.duplicates.get(book.id)?.paths.length);
   if (duplicates.length) {
@@ -492,14 +537,17 @@ const drawPreview = (plan) => {
       li.createDiv({ text: message('skip', row, plan.service) });
     });
   }
-  if (plan.known.length) {
+  const known = plan.known.filter((book) => !plan.updates.has(book.id));
+  if (known.length) {
     body.createEl('h3', { text: t('import.knownTitle') });
     const paths = notesOf(plan);
-    limited(body, plan.known, 'known', (li, book) => {
+    limited(body, known, 'known', (li, book) => {
       li.createDiv({
         cls: 'ci-book-title',
         text: t('stats.titleByAuthors', { title: book.title, authors: joinList(book.authors) }),
       });
+      const reason = plan.reasons.get(book.id);
+      if (reason) li.createDiv({ text: t(reason) });
       for (const path of paths.get(book.id) ?? [])
         li.createDiv({ cls: 'ci-book-file', text: t('import.knownNote', { path }) });
     });
@@ -507,22 +555,28 @@ const drawPreview = (plan) => {
   if (plan.service === 'goodreads')
     body.createEl('p', { cls: 'ci-hint', text: t('import.goodreads.about') });
 
-  body.createEl('p', { cls: 'ci-hint', text: t('import.safety') });
+  body.createEl('p', {
+    cls: 'ci-hint',
+    text: t(plan.service === 'goodreads' ? 'import.update.safety' : 'import.safety'),
+  });
   body.createEl('p', { cls: 'ci-hint', text: t('import.sync') });
   if (plan.pending) body.createEl('p', { cls: 'ci-hint', text: t('import.duplicatesPending') });
-  else if (!plan.toCreate.length)
+  else if (!plan.toCreate.length && !plan.updates.size)
     body.createEl('p', { cls: 'ci-empty', text: t('import.nothing') });
   if (shared.run) body.createEl('p', { cls: 'ci-hint', text: t('import.busy') });
   const actions = body.createDiv({ cls: 'ci-actions' });
-  if (plan.toCreate.length) {
+  if (plan.toCreate.length || plan.updates.size) {
     const confirm = button(
       actions,
-      t('import.confirm', { count: plan.toCreate.length }),
+      plan.updates.size
+        ? t('import.update.confirm', { create: plan.toCreate.length, update: plan.selected.size })
+        : t('import.confirm', { count: plan.toCreate.length }),
       'confirm',
       () => session.confirm(),
     );
     confirm.addClass('mod-cta');
-    confirm.disabled = !!shared.run || plan.pending;
+    confirm.disabled =
+      !!shared.run || plan.pending || (!plan.toCreate.length && !plan.selected.size);
   }
   button(actions, t('import.close'), 'close', () => session.clear()).disabled =
     shared.run?.session === session;

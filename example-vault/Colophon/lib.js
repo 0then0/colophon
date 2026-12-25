@@ -28,6 +28,7 @@ const loadImport = async () => {
   const goodreads = new Function('core', await readCode('goodreads.js'))(core);
   return new Function(await readCode('import/engine.js'))().create({
     vault: app.vault,
+    fileManager: app.fileManager,
     model,
     core,
     goodreads,

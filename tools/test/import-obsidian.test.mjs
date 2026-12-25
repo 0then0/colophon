@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import YAML from 'yaml';
 import { COLOPHON, ROOT, loadLocale, loadSettings, model, read } from '../lib/common.mjs';
 import { frontmatterOf, historyCount, validateBookNote } from '../lib/note-validation.mjs';
 import {
@@ -91,6 +92,19 @@ const makeVault = (notes = {}, config = null) => {
     listeners,
     faults: {},
     creates: [],
+    getFileByPath: (path) => (files.has(path) ? { path } : null),
+    fileManager: {
+      async processFrontMatter({ path }, edit) {
+        await vault.faults.edit?.(path);
+        const text = files.get(path);
+        const data = frontmatterOf(text);
+        edit(data);
+        vault.external(
+          path,
+          '---\n' + YAML.stringify(data) + text.slice(text.indexOf('\n---', 4) + 1),
+        );
+      },
+    },
     getMarkdownFiles: () =>
       [...indexed].filter((file) => file.endsWith('.md')).map((path) => ({ path })),
     adapter: {
@@ -169,6 +183,7 @@ const makeVault = (notes = {}, config = null) => {
 const makeEngine = (vault, registry = {}) =>
   new Function(engineSource)().create({
     vault,
+    fileManager: vault.fileManager,
     model,
     core,
     goodreads,
@@ -1138,6 +1153,226 @@ test('Goodreads: a failure after some notes, then the next import finishes the j
   const ids = Object.values(library(vault)).flatMap((note) => goodreads.noteIdentities(note));
   assert.deepEqual(ids.toSorted(), ['1001', '1002', '1003', '1004', '1005']);
   assert.equal(new Set(vault.creates).size, vault.creates.length - 1, 'only the failed path twice');
+});
+
+const readRow = (id, date = '2026/06/15', shelf = 'read') =>
+  grRow({
+    'Book Id': id,
+    Title: 'Read ' + id,
+    Author: 'Writer',
+    'Exclusive Shelf': shelf,
+    'Date Read': date,
+  });
+const renamed = LIBRARY + '/Shelf/My copy.md';
+const existingBook = (status = 'in_progress', extra = '') =>
+  `---\ntype: book\ngoodreads_id: "42"\nstatus: ${status}\n${extra}---\n\nMy notes.\n\n> My quote\n`;
+
+test('Goodreads: only checked completions change, alongside new books, and repeat imports do nothing', async () => {
+  const config = JSON.stringify({
+    statuses: [
+      { key: 'reading', kind: 'in_progress' },
+      { key: 'done', kind: 'finished' },
+      'planned',
+      'in_progress',
+      'finished',
+      'abandoned',
+    ],
+  });
+  const original =
+    existingBook('reading', 'rating: 3\ncurrent_page: 15\nreread_count: 1\n') +
+    '\n## Reading history\n\n- ? → 2024-12-01\n';
+  const other = LIBRARY + '/Other.md';
+  const planned = existingBook('planned').replace('"42"', '43');
+  const vault = makeVault({ [renamed]: original, [other]: planned }, config);
+  const engine = makeEngine(vault);
+  const csv = grCsv([readRow('42'), readRow('43'), readRow('44')]);
+  const session = await previewGoodreads(engine, csv);
+  assert.deepEqual(session.plan.updates.get('42'), {
+    id: '42',
+    title: 'Read 42',
+    path: renamed,
+    previousStatus: 'reading',
+    previousFinished: null,
+    status: 'done',
+    finished: '2026-06-15',
+  });
+  assert.equal(session.plan.selected.size, 0);
+  session.chooseUpdate('42', true);
+  session.clear();
+  assert.equal(await session.confirm(), 'idle');
+  assert.equal(vault.files.get(renamed), original);
+  await session.load(source(csv));
+  assert.equal(session.plan.selected.size, 0);
+  session.chooseUpdate('42', true);
+  session.chooseUpdate('43', true);
+  session.chooseUpdate('43', false);
+  vault.external(renamed, original + 'New paragraph.\n');
+  assert.equal(await session.confirm(), 'done');
+  const { last } = engine.shared;
+  assert.deepEqual(last.created, ['Read 44.md']);
+  assert.deepEqual(last.updated, [renamed]);
+  assert.deepEqual(last.skipped, [{ row: 3, title: 'Read 43' }]);
+  assert.equal(vault.files.get(other), planned);
+  const result = vault.files.get(renamed);
+  assert.deepEqual(frontmatterOf(result), {
+    ...frontmatterOf(original),
+    status: 'done',
+    finished: '2026-06-15',
+  });
+  const body = (text) => text.slice(text.indexOf('\n---\n'));
+  assert.equal(body(result), body(original) + 'New paragraph.\n');
+  assert.deepEqual([...session.plan.updates.keys()], ['43']);
+  assert.equal(await session.confirm(), 'idle');
+  assert.equal(vault.files.get(renamed), result);
+});
+
+test('Goodreads: repeated IDs, missing or impossible dates and conflicting finishes explain the skip', async () => {
+  for (const [rows, extra, reason] of [
+    [[readRow('42'), readRow('42')], {}, 'csvDuplicate'],
+    [[readRow('42'), ['42']], {}, 'csvDuplicate'],
+    [[readRow('42')], { [LIBRARY + '/Copy.md']: existingBook() }, 'vaultDuplicate'],
+    [[readRow('42')], { 'Elsewhere/Copy.md': existingBook() }, 'vaultDuplicate'],
+    [[readRow('42', '')], {}, 'invalidDate'],
+    [[readRow('42', '2026/02/29')], {}, 'invalidDate'],
+    [[readRow('42')], { [renamed]: existingBook('planned', 'finished: 2026-06-14\n') }, 'conflict'],
+  ]) {
+    const notes = { [renamed]: existingBook(), ...extra };
+    const vault = makeVault(notes);
+    const session = await previewGoodreads(makeEngine(vault), grCsv(rows));
+    assert.equal(session.plan.reasons.get('42'), 'import.update.' + reason);
+    assert.equal(session.plan.updates.size, 0);
+    session.chooseUpdate('42', true);
+    assert.equal(await session.confirm(), 'idle');
+    assert.deepEqual(Object.fromEntries(vault.files), notes);
+  }
+});
+
+test('Goodreads: only the read shelf and planned or in-progress statuses allow an update', async () => {
+  for (const [status, shelf] of [
+    ['abandoned', 'read'],
+    ['finished', 'read'],
+    ['unknown', 'read'],
+    ['planned', 'custom'],
+    ['planned', 'currently-reading'],
+  ]) {
+    const vault = makeVault({ [renamed]: existingBook(status) });
+    const session = await previewGoodreads(
+      makeEngine(vault),
+      grCsv([readRow('42', '2026/06/15', shelf)]),
+      { statuses: { custom: 'finished' } },
+    );
+    assert.equal(session.plan.updates.size, 0);
+    assert.equal(await session.confirm(), 'idle');
+  }
+});
+
+test('Goodreads: changed properties and ambiguous matches after preview skip the selected note', async () => {
+  for (const change of [
+    (vault) => vault.external(renamed, existingBook('planned')),
+    (vault) => vault.external(renamed, existingBook('in_progress', 'finished: 2026-06-15\n')),
+    (vault) => vault.external(LIBRARY + '/Copy.md', existingBook()),
+    (vault) => vault.rename(renamed, LIBRARY + '/Moved.md'),
+  ]) {
+    const vault = makeVault({ [renamed]: existingBook() });
+    const engine = makeEngine(vault);
+    const session = await previewGoodreads(engine, grCsv([readRow('42')]));
+    session.chooseUpdate('42', true);
+    change(vault);
+    const before = library(vault);
+    assert.equal(await session.confirm(), 'done');
+    assert.deepEqual(engine.shared.last.changed, [renamed]);
+    assert.deepEqual(engine.shared.last.updated, []);
+    assert.deepEqual(library(vault), before);
+    assert.equal(session.plan.selected.size, 0);
+  }
+});
+
+test('Goodreads: the Properties callback rejects a last-moment change to the ID, status or date', async () => {
+  for (const changed of [
+    existingBook().replace('"42"', '99'),
+    existingBook('planned'),
+    existingBook('in_progress', 'finished: 2026-05-01\n'),
+  ]) {
+    const vault = makeVault({ [renamed]: existingBook() });
+    const engine = makeEngine(vault);
+    const session = await previewGoodreads(engine, grCsv([readRow('42')]));
+    session.chooseUpdate('42', true);
+    vault.faults.edit = () => vault.files.set(renamed, changed);
+    assert.equal(await session.confirm(), 'done');
+    assert.deepEqual(engine.shared.last.changed, [renamed]);
+    assert.equal(vault.files.get(renamed), changed);
+  }
+});
+
+test('Goodreads: a duplicate arriving in an already scanned folder blocks the update', async () => {
+  const vault = makeVault({ [renamed]: existingBook() });
+  const engine = makeEngine(vault);
+  const session = await previewGoodreads(engine, grCsv([readRow('42')]));
+  session.chooseUpdate('42', true);
+  const read = vault.adapter.read;
+  vault.adapter.read = async (path) => {
+    if (path === renamed) {
+      // The parent folder was listed before this subfolder.
+      vault.adapter.read = read;
+      vault.external(LIBRARY + '/Copy.md', existingBook());
+    }
+    return read(path);
+  };
+  assert.equal(await session.confirm(), 'done');
+  assert.deepEqual(engine.shared.last.changed, [renamed]);
+  assert.equal(vault.files.get(renamed), existingBook());
+  assert.equal(vault.listeners.size, 0);
+});
+
+test('Goodreads: an unreadable new note must be checked again before the next update', async () => {
+  const second = LIBRARY + '/Second.md';
+  const third = LIBRARY + '/Third.md';
+  const copy = 'Elsewhere/Copy.md';
+  const thirdNote = existingBook().replace('"42"', '44');
+  const vault = makeVault({
+    [renamed]: existingBook(),
+    [second]: existingBook().replace('"42"', '43'),
+    [third]: thirdNote,
+  });
+  const engine = makeEngine(vault);
+  const ids = ['42', '43', '44'];
+  const session = await previewGoodreads(engine, grCsv(ids.map((id) => readRow(id))));
+  for (const id of ids) session.chooseUpdate(id, true);
+  engine.subscribe(() => {
+    if (engine.shared.run?.done !== 1) return;
+    vault.external(copy, thirdNote);
+    const read = vault.adapter.read;
+    vault.adapter.read = async (path) => {
+      if (path !== copy) return read(path);
+      vault.adapter.read = read;
+      throw new Error('EIO');
+    };
+  });
+  assert.equal(await session.confirm(), 'done');
+  assert.deepEqual(engine.shared.last.updated, [renamed]);
+  assert.deepEqual(engine.shared.last.failed, [{ name: second, message: 'EIO' }]);
+  assert.deepEqual(engine.shared.last.changed, [third]);
+  assert.equal(vault.files.get(third), thirdNote);
+});
+
+test('Goodreads: a concurrent vault event blocks the edit only if the match changes', async () => {
+  for (const duplicate of [false, true]) {
+    const vault = makeVault({ [renamed]: existingBook() });
+    const engine = makeEngine(vault);
+    const session = await previewGoodreads(engine, grCsv([readRow('42')]));
+    session.chooseUpdate('42', true);
+    vault.faults.edit = () => {
+      vault.faults.edit = null;
+      vault.external('Other.md', duplicate ? existingBook() : 'Journal entry');
+    };
+    assert.equal(await session.confirm(), 'done');
+    assert.deepEqual(engine.shared.last.updated, duplicate ? [] : [renamed]);
+    assert.deepEqual(engine.shared.last.changed, duplicate ? [renamed] : []);
+    assert.equal(
+      frontmatterOf(vault.files.get(renamed)).status,
+      duplicate ? 'in_progress' : 'finished',
+    );
+  }
 });
 
 // ---- ISBN warnings ---------------------------------------------------------------------------

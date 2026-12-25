@@ -126,11 +126,17 @@ const convert = (records, settings, options = {}) => {
   const shelves = new Map(); // Bookshelves entry -> rows
   const unmapped = new Map(); // Bookshelves entry -> times it was not written
   const seenIds = new Set();
+  const idCounts = new Map();
   const skip = (code, row, details) => skipped.push({ kind: 'invalid', code, row, ...details });
 
   data.forEach((record, index) => {
     const row = index + 2; // the header is row 1
     const get = (name) => (column.has(name) ? (record[column.get(name)] ?? '') : '');
+    // Even a rejected row makes this id ambiguous for an update in Obsidian.
+    const id = get('Book Id')
+      .trim()
+      .replace(/^="?|"$/g, '');
+    if (/^\d+$/.test(id)) count(idCounts, id);
     if (record.length !== header.length) {
       skip('fieldCount', row, { fields: record.length, expected: header.length });
       return;
@@ -140,9 +146,6 @@ const convert = (records, settings, options = {}) => {
       skip('fieldTooLong', row, { column: long, limit: options.maxFieldLength });
       return;
     }
-    const id = get('Book Id')
-      .trim()
-      .replace(/^="?|"$/g, '');
     const title = get('Title').replace(/\s+/g, ' ').trim();
     if (!/^\d+$/.test(id)) return skip('invalidId', row);
     if (!title) return skip('missingTitle', row);
@@ -182,6 +185,7 @@ const convert = (records, settings, options = {}) => {
       id,
       title,
       authors,
+      shelf,
       status,
       kind,
       row,
@@ -253,7 +257,14 @@ const convert = (records, settings, options = {}) => {
       book.privateNotes = reviewText(get('Private Notes'));
     books.push(book);
   });
-  return { books, skipped, rows: data.length, shelves: { exclusive, other: shelves }, unmapped };
+  return {
+    books,
+    idCounts,
+    skipped,
+    rows: data.length,
+    shelves: { exclusive, other: shelves },
+    unmapped,
+  };
 };
 
 // ---- Identities and the plan ------------------------------------------------------------------

@@ -71,8 +71,8 @@ with the English interface.
 - **Summaries.** Notes with `type: summary` (see [Summaries](docs/NOTES.md#summaries)) keep ideas from books you do not read in full
   apart from the library and the statistics.
 - **Goodreads and StoryGraph import inside Obsidian.** On the Import page choose the service and the exported CSV,
-  map Goodreads shelves to your statuses and categories, check the preview and confirm. Both imports also run from a
-  terminal with the same conversion.
+  map Goodreads shelves to your statuses and categories, check the preview and confirm. On a later Goodreads import,
+  select books to mark as finished with their finish dates. Both services also support creating notes from a terminal.
 - **StoryGraph export inside Obsidian.** Open **Export to StoryGraph** next to the import link in Statistics. Review
   the books and warnings, then download a CSV for the Goodreads import on StoryGraph. The export reads your vault locally.
 - **Seven interface languages**, chosen from the Obsidian language or from a setting.
@@ -173,7 +173,7 @@ not measured.
   the same books.
 - The "Reading history" heading is fixed because statistics and export use it to find earlier reads.
 - Dates in the edit form use your system's date picker, not the Colophon language.
-- Imports only create new notes: existing notes are not updated or merged, and covers are not downloaded.
+- In Obsidian, only selected Goodreads notes can have their status and finish date updated. Imports do not download covers.
 - The cover script handles JPEG files only.
 
 ## Contributing

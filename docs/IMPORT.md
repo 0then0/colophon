@@ -48,9 +48,28 @@ The Import page needs only Dataview. It uses the same Goodreads and StoryGraph c
 6. Under **Possible duplicate editions**, review the paths of all vault book notes with a matching ISBN. For each flagged
    row, choose **Skip** to leave it out or **Create separately** to create a note at a free path. Equivalent ISBN-10 and
    ISBN-13 values count as one ISBN. The warning requires a valid ISBN on both the CSV row and the existing book note.
-7. Confirm. Notes are created one after another with a progress line and a button that stops after the current note.
-8. Read the result: what was created, skipped, in conflict, failed or not attempted. The page then shows a new preview
-   of what is left.
+7. For Goodreads, review [updates to existing notes](#update-existing-notes-from-goodreads) and check the books you
+   want to mark as finished. All updates start unchecked.
+8. Confirm. The import updates the selected notes and then creates new ones. You can stop after the current note.
+9. Check the separate lists of created, updated and skipped notes, conflicts, failures and unattempted changes.
+   The page then shows a new preview of what is left.
+
+### Update existing notes from Goodreads
+
+After marking a book as read in Goodreads, export the CSV again. Under **Update existing notes**, check the title,
+the current note path and the old and new values of `status` and `finished`. Clear the checkbox or close the preview
+to leave the note alone. You can select updates and create new books in the same import.
+
+The book must have a unique `Book Id` in the CSV, a single matching `goodreads_id` in the vault and a book note
+inside the library folder. Renaming the note or moving it within the library is fine. Only the `read` exclusive shelf
+with a valid `Date Read` can change a status of kind `planned` or `in_progress` to the first configured status of kind
+`finished`. A missing or invalid date, a different finish date already in the note or a duplicate ID prevents the
+update. The preview explains these skips.
+
+Colophon checks the match and both properties again before saving. If they change, review the refreshed preview
+before trying again. Only `status` and `finished` are written through Obsidian Properties. Other properties, notes,
+quotes and reading history stay intact. The dated completion counts towards that year's reading goal. Importing the
+same CSV again skips the finished book.
 
 ### Goodreads settings
 
@@ -74,15 +93,15 @@ preview, so a preview made with other settings can never be confirmed.
   `import-goodreads.mjs` does not.
 - **Wrong file**: a file of the other service is named as such, and a file without the required columns is refused
   before anything is planned.
-- **Existing notes are never changed.** A note is only created at a free path. If a file takes the planned name between
+- **New notes need a free path.** If a file takes the planned name between
   the preview and the creation, that book is reported as "not created" and gets another name on the next import. The
   page has no counterpart of `--overwrite`.
 - **The plan is checked again when you confirm.** The file, `config.json` and the notes of the library are read again
-  (the notes themselves, not Obsidian's cache). If the result differs from the preview, nothing is created and the new
+  (the notes themselves, not Obsidian's cache). If the source or creation plan changes, nothing is written and the new
   plan waits for a new confirmation. Rows with a changed set of matches need a new choice before they can be created
   as duplicates. Skipped rows stay skipped in the current preview, and you can change that choice even if the matches
   are gone. Problems in `config.json`, or a shelf setting whose status or category is no longer in it, block the import.
-- **Not all or nothing.** If the import fails or you stop it, the notes created so far stay. Nothing is deleted to undo
+- **Not all or nothing.** If the import fails or you stop it, completed updates and creations stay. Nothing is deleted to undo
   a run. Import again: existing notes are recognised by `goodreads_id`, `storygraph_id` or `storygraph_row`, also after
   a rename, a move inside the library or a restart of Obsidian. If a write was cut off, the result names the incomplete
   file; check or delete it by hand.
@@ -93,9 +112,10 @@ preview, so a preview made with other settings can never be confirmed.
 - Headings of the created notes follow `language` in `config.json` (`auto` writes English headings, like the
   installed template). Covers are not imported.
 
-The page uses only Obsidian's public Vault API and the standard file picker, so nothing in it is desktop-only. The
+The page uses Obsidian's public Vault and FileManager APIs and the standard file picker. The
 StoryGraph import has been tested on Obsidian 1.15.0 and the Goodreads import on Obsidian 1.15.1, both on macOS with
-Dataview 0.5.68. Neither has been tested on Obsidian Mobile.
+Dataview 0.5.68. Goodreads updates were tested on Obsidian 1.16.2 on macOS with Dataview 0.5.68.
+Neither import has been tested on Obsidian Mobile.
 
 ## Import from Goodreads
 
@@ -168,9 +188,9 @@ are shortened, and names are compared without regard to case or Unicode form. If
 another new book or one of your own notes, `Title (Author)` and then `Title (id)` are tried. Existing files are never
 overwritten.
 
-Running the import again is safe: a book whose `goodreads_id` is already in the folder or its sub-folders (even renamed) is
-skipped. `--overwrite` replaces such a note with a fresh one. That replaces the whole file, including anything you wrote
-in it, so use it only on a copy.
+The terminal importer skips a book whose `goodreads_id` is already in the folder or its sub-folders, even after a
+rename. Its `--overwrite` option replaces the whole file, including anything you wrote in it, so use it only on a copy.
+Selective status and finish date updates are available only in Obsidian.
 
 The report lists what was created, skipped, shelves and bindings that were not recognised, rereads and warnings. The
 Import page shows the same per book.

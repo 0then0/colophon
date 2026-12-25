@@ -1,10 +1,11 @@
 // Colophon import engine: the part of the StoryGraph and Goodreads imports that talks to the vault.
 //
 // A function body like model.js: no arguments, returns the API object. It gets everything it uses
-// from create(...), and of Obsidian it uses only the public Vault API. No file system paths, no Node, no
+// from create(...), and of Obsidian it uses the public Vault and FileManager APIs. No file system paths, no Node, no
 // Electron, no DOM: the same code runs on desktop, on mobile and, with a stand-in vault, in the tests.
 //
 //   vault     app.vault
+//   fileManager app.fileManager
 //   model     Colophon/model.js, evaluated
 //   core      Colophon/storygraph.js, evaluated
 //   goodreads Colophon/goodreads.js, evaluated with core
@@ -12,7 +13,7 @@
 //   registry  an object shared by every import view of this Obsidian instance
 const SCAN_BATCH = 8;
 
-const create = ({ vault, model, core, goodreads, root, registry }) => {
+const create = ({ vault, fileManager, model, core, goodreads, root, registry }) => {
   const adapter = vault.adapter;
   const { LIMITS } = core;
   // One run at a time for the whole instance, whatever number of import views is open. `last` is
@@ -56,7 +57,8 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
           maxFieldLength: LIMITS.fieldLength,
         });
       },
-      identities: goodreads.noteIdentities,
+      identities: (text, data = bookProperties(text)) =>
+        /^\d+$/.test(data?.goodreads_id) ? [data.goodreads_id] : goodreads.noteIdentities(text),
       plan: goodreads.plan,
     },
   };
@@ -110,12 +112,12 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
     ),
   ];
 
-  const noteIsbns = (text) => {
+  const bookProperties = (text) => {
     const opening = /^\uFEFF?---[ \t]*\r?\n/.exec(text);
-    if (!opening) return [];
+    if (!opening) return null;
     const rest = text.slice(opening[0].length);
     const end = rest.search(/^---[ \t]*$/m);
-    if (end < 0) return [];
+    if (end < 0) return null;
     // Read the book properties from the top-level mapping. A plain scalar can continue on
     // indented lines, so include those lines when checking its value.
     const lines = rest
@@ -124,7 +126,7 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
       .filter((line) => !/^[ \t]*(?:#.*)?$/.test(line));
     const indent = /^ */.exec(lines[0] ?? '')[0];
     const fields =
-      /^(["']?)(type|isbn|isbn13)\1[ \t]*:[ \t]*(?:"([^"]*)"|'([^']*)'|([^#'"]*?))(?:[ \t]+#.*)?[ \t]*$/;
+      /^(["']?)(type|isbn|isbn13|status|finished|goodreads_id)\1[ \t]*:[ \t]*(?:"([^"]*)"|'([^']*)'|([^#'"]*?))(?:[ \t]+#.*)?[ \t]*$/;
     const properties = {};
     for (const [i, line] of lines.entries()) {
       if (!line.startsWith(indent)) continue;
@@ -136,9 +138,10 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
         for (let j = i + 1; lines[j]?.startsWith(`${indent} `); j++)
           value += ` ${lines[j].replace(/[ \t]+#.*$/, '').trim()}`;
       }
-      properties[key] = value;
+      properties[key] =
+        key === 'finished' && plain !== undefined && /^(?:null|~)?$/i.test(value) ? null : value;
     }
-    return properties.type === 'book' ? editionIsbns(properties) : [];
+    return properties.type === 'book' ? properties : null;
   };
 
   const readNotes = async (paths, visit) => {
@@ -173,7 +176,7 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
   // The identities come from the text of the notes as the adapter reads them now, not from the
   // metadata cache, which can be behind the files. Like the command line: every Markdown file of
   // the library folder and its sub-folders, except hidden folders.
-  const scan = async (library, identitiesOf, indexIsbns) => {
+  const scan = async (library, identitiesOf, indexBook) => {
     const identities = new Map(); // path -> identities
     const top = []; // names in the library folder itself, without ".md"
     if (!(await adapter.exists(library))) return { identities, top };
@@ -185,8 +188,7 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
           if (isMarkdown(path)) top.push(baseName(path).slice(0, -3));
       }
       await readNotes(listing.files.filter(isMarkdown), (path, text) => {
-        identities.set(path, identitiesOf(text));
-        indexIsbns(path, text);
+        identities.set(path, identitiesOf(text, indexBook(path, text)));
       });
     });
     return { identities, top };
@@ -236,26 +238,67 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
     const service = SERVICES[choice.service];
     const input = convert(core.parseCsv(text, { maxRecords: LIMITS.rows + 1 }), catalog, choice);
     const byIsbn = new Map();
-    const indexIsbns = (path, text) => {
-      for (const isbn of noteIsbns(text)) {
+    const properties = new Map();
+    const indexBook = (path, text) => {
+      const data = bookProperties(text);
+      if (!data) return null;
+      if (choice.service === 'goodreads' && data.goodreads_id) properties.set(path, data);
+      for (const isbn of editionIsbns(data)) {
         if (!byIsbn.has(isbn)) byIsbn.set(isbn, []);
         byIsbn.get(isbn).push(path);
       }
+      return data;
     };
-    const found = await scan(library, service.identities, indexIsbns);
+    const found = await scan(library, service.identities, indexBook);
     const existing = new Map();
     for (const [path, ids] of found.identities) {
       for (const id of ids) existing.set(id, [...(existing.get(id) ?? []), path]);
     }
     const plan = service.plan(input, existing, found.top);
     const editions = plan.fresh.map((book) => [book.id, editionIsbns(book)]);
-    if (editions.some(([, isbns]) => isbns.length)) {
-      // List the rest of the vault from disk so newly added files can match before indexing.
+    const updates = new Map();
+    const reasons = new Map();
+    for (const book of choice.service === 'goodreads' ? plan.known : []) {
+      const { id, title, shelf, status, finished } = book;
+      const paths = existing.get(id);
+      const path = paths[0];
+      const data = properties.get(path);
+      if (input.idCounts.get(id) !== 1) reasons.set(id, 'import.update.csvDuplicate');
+      else if (paths.length !== 1) reasons.set(id, 'import.update.vaultDuplicate');
+      else if (shelf !== 'read') continue;
+      else if (!finished) reasons.set(id, 'import.update.invalidDate');
+      else if (data?.finished && data.finished !== finished)
+        reasons.set(id, 'import.update.conflict');
+      else if (
+        data?.goodreads_id === id &&
+        ['planned', 'in_progress'].includes(catalog.kindOf(data.status))
+      ) {
+        updates.set(id, {
+          id,
+          title,
+          path,
+          status,
+          finished,
+          previousStatus: data.status,
+          previousFinished: data.finished ?? null,
+        });
+      }
+    }
+    if (updates.size || editions.some(([, isbns]) => isbns.length)) {
+      // A copy outside the library can block an update, but cannot become its target.
       await scanFolders(
         '',
-        (_, { files }) => readNotes(files.filter(isMarkdown), indexIsbns),
+        (_, { files }) =>
+          readNotes(files.filter(isMarkdown), (path, text) => {
+            const id = indexBook(path, text)?.goodreads_id;
+            if (updates.has(id)) {
+              found.identities.set(path, [id]);
+              reasons.set(id, 'import.update.vaultDuplicate');
+            }
+          }),
         library,
       );
+      for (const id of reasons.keys()) updates.delete(id);
     }
     const duplicates = new Map();
     for (const [id, isbns] of editions) {
@@ -269,6 +312,9 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
     return applyDecisions(
       {
         ...plan,
+        updates,
+        reasons,
+        selected: new Set(),
         duplicates,
         service: choice.service,
         label: service.label,
@@ -282,8 +328,8 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
     );
   };
 
-  // Everything the preview shows and the run would write. Two plans with the same signature are
-  // the same decision for the user.
+  // Source and creation changes invalidate the whole preview. A changed update target
+  // is skipped individually in write(), so other confirmed notes can still be saved.
   const signature = (plan) =>
     JSON.stringify([
       plan.service,
@@ -292,20 +338,52 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
       plan.headings,
       plan.rows,
       plan.fresh.map((book) => [plan.names.get(book.id), book, plan.duplicates.get(book.id)]),
-      plan.known.map((book) => book.id),
+      plan.known.map((book) =>
+        plan.service === 'goodreads'
+          ? [book.id, book.title, book.shelf, book.status, book.finished]
+          : book.id,
+      ),
       plan.skipped,
     ]);
 
   // ---- Run -----------------------------------------------------------------------------------
-  // Notes are created one after another. Nothing is rolled back: a note that was created stays, and
-  // the next import recognises it by its identity. Every book of the plan gets exactly one outcome.
-  const write = async (plan, run) => {
+  // Start before the confirmation scan: sync can add a duplicate to a folder already listed.
+  const watchChanges = (plan) => {
+    const dirty = new Set();
+    const own = new Set();
+    const touch = (path) => {
+      if ((plan.selected.size || path.startsWith(plan.library + '/')) && isMarkdown(path))
+        dirty.add(path);
+    };
+    const refs = [
+      vault.on('create', (file) => own.has(file.path) || touch(file.path)),
+      vault.on('modify', (file) => touch(file.path)),
+      vault.on('delete', (file) => touch(file.path)),
+      vault.on('rename', (file, oldPath) => {
+        touch(oldPath);
+        touch(file.path);
+      }),
+    ];
+    return { dirty, own, close: () => refs.forEach((ref) => vault.offref(ref)) };
+  };
+
+  // Write one note at a time. Completed writes stay if the import stops.
+  const write = async (plan, run, preview, { dirty, own }) => {
+    const selected = [...preview.selected].map((id) => preview.updates.get(id));
     const identitiesOf = SERVICES[plan.service].identities;
     const result = {
       service: plan.label,
       file: run.file,
       library: plan.library,
-      total: plan.toCreate.length,
+      total: run.total,
+      updated: [],
+      changed: [],
+      skipped:
+        plan.service === 'goodreads'
+          ? [...plan.known.filter(({ id }) => !preview.selected.has(id)), ...plan.skipped].map(
+              ({ row, title }) => ({ row, title }),
+            )
+          : [],
       created: [],
       skippedDuplicates: plan.fresh
         .filter((book) => plan.duplicates.get(book.id)?.action === 'skip')
@@ -337,34 +415,33 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
     };
     for (const [path, ids] of plan.found.identities) learn(path, ids);
 
-    // Obsidian reports what changes in the library during the run (an edit, a rename, a file that
-    // sync brought). Those paths are read again before the next note is created.
-    const dirty = new Set();
-    const own = new Set();
-    const touch = (path) => {
-      if (inLibrary(path) && isMarkdown(path)) dirty.add(path);
+    const refreshPath = async (path) => {
+      forget(path);
+      if (!(await adapter.exists(path))) return;
+      let ids = [];
+      try {
+        const text = await adapter.read(path);
+        if (inLibrary(path)) ids = identitiesOf(text);
+        else {
+          const id = bookProperties(text)?.goodreads_id;
+          if (preview.selected.has(id)) ids = [id];
+        }
+      } catch (error) {
+        // A folder named like a note takes the name but has no identity.
+        if (selected.length && (await adapter.stat(path))?.type !== 'folder') throw error;
+      }
+      learn(path, ids);
     };
-    const refs = [
-      vault.on('create', (file) => own.has(file.path) || touch(file.path)),
-      vault.on('modify', (file) => touch(file.path)),
-      vault.on('delete', (file) => touch(file.path)),
-      vault.on('rename', (file, oldPath) => {
-        touch(oldPath);
-        touch(file.path);
-      }),
-    ];
     const refresh = async () => {
       for (const path of [...dirty]) {
         dirty.delete(path);
-        forget(path);
-        if (!(await adapter.exists(path))) continue;
-        let ids = [];
         try {
-          ids = identitiesOf(await adapter.read(path));
-        } catch {
-          // Not readable as a note (a folder with such a name): it still takes the name.
+          await refreshPath(path);
+        } catch (error) {
+          // A later update must not assume an unreadable note has no matching ID.
+          dirty.add(path);
+          throw error;
         }
-        learn(path, ids);
       }
     };
 
@@ -402,6 +479,47 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
       return { type: 'created' };
     };
 
+    // Compare the confirmed snapshot with the new scan, then check the target again inside
+    // the same Properties edit. Throwing aborts the edit without reserializing a changed note.
+    const updateNote = async (book, retry = true) => {
+      const { id, path, previousStatus, previousFinished } = book;
+      const current = plan.updates.get(id);
+      if (
+        !current ||
+        current.path !== path ||
+        current.previousStatus !== previousStatus ||
+        current.previousFinished !== previousFinished
+      )
+        return false;
+      await refresh();
+      const matches = byIdentity.get(id);
+      const file = vault.getFileByPath(path);
+      if (!file || matches?.size !== 1 || !matches.has(path)) return false;
+      try {
+        await fileManager.processFrontMatter(file, (data) => {
+          if (
+            file.path !== path ||
+            data.type !== 'book' ||
+            (typeof data.goodreads_id !== 'string' && typeof data.goodreads_id !== 'number') ||
+            String(data.goodreads_id) !== id ||
+            data.status !== previousStatus ||
+            (data.finished ?? null) !== previousFinished
+          )
+            throw new ImportError('changed');
+          // An event alone does not mean the match changed. Recheck once outside this edit.
+          if (dirty.size) throw new ImportError('recheck');
+          data.status = book.status;
+          data.finished = book.finished;
+        });
+      } catch (error) {
+        if (!(error instanceof ImportError)) throw error;
+        if (error.code === 'recheck' && retry) return updateNote(book, false);
+        if (error.code === 'changed' || error.code === 'recheck') return false;
+        throw error;
+      }
+      return true;
+    };
+
     let done = 0;
     try {
       if (!(await adapter.exists(plan.library))) {
@@ -410,6 +528,17 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
         } catch (error) {
           if (!(await adapter.exists(plan.library))) throw error;
         }
+      }
+      for (const book of selected) {
+        if (run.stopping) break;
+        try {
+          if (await updateNote(book)) result.updated.push(book.path);
+          else result.changed.push(book.path);
+        } catch (error) {
+          result.failed.push({ name: book.path, message: String(error?.message ?? error) });
+        }
+        run.done = ++done;
+        announce();
       }
       for (const book of plan.toCreate) {
         if (run.stopping) break;
@@ -429,8 +558,6 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
       }
     } catch (error) {
       result.error = String(error?.message ?? error);
-    } finally {
-      for (const ref of refs) vault.offref(ref);
     }
     result.notAttempted = result.total - done;
     result.stopped = run.stopping && result.notAttempted > 0;
@@ -505,6 +632,13 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
         notify();
       },
 
+      chooseUpdate(id, checked) {
+        if (closed || shared.run || !session.plan?.updates.has(id)) return;
+        if (checked) session.plan.selected.add(id);
+        else session.plan.selected.delete(id);
+        notify();
+      },
+
       chooseDuplicate(id, action) {
         if (closed || shared.run || session.state !== 'preview') return;
         const duplicate = session.plan.duplicates.get(id);
@@ -520,7 +654,12 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
       // again), "error", or "done".
       async confirm() {
         const plan = session.plan;
-        if (closed || session.state !== 'preview' || plan.pending || !plan.toCreate.length)
+        if (
+          closed ||
+          session.state !== 'preview' ||
+          plan.pending ||
+          (!plan.toCreate.length && !plan.selected.size)
+        )
           return 'idle';
         if (shared.run) return 'busy';
         const run = { session, phase: 'checking', file: session.file.name, total: 0, done: 0 };
@@ -530,21 +669,24 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
         announce();
         let result = null;
         let outcome = 'done';
+        let changes;
         try {
+          changes = watchChanges(plan);
           const current = await build(await readSource(), choice(), plan);
           if (signature(current) !== signature(plan)) {
             if (mine === token) Object.assign(session, { plan: current, stale: true });
             outcome = 'stale';
           } else {
             run.phase = 'writing';
-            run.total = current.toCreate.length;
+            run.total = current.toCreate.length + plan.selected.size;
             announce();
-            result = await write(current, run);
+            result = await write(current, run, plan, changes);
           }
         } catch (error) {
           if (mine === token) Object.assign(session, { state: 'error', error: describe(error) });
           outcome = 'error';
         } finally {
+          changes?.close();
           shared.run = null;
           if (result) shared.last = result;
           announce();
@@ -609,7 +751,7 @@ const create = ({ vault, model, core, goodreads, root, registry }) => {
       shared.listeners.add(listener);
       return () => shared.listeners.delete(listener);
     },
-    // Stops the run after the note that is being created.
+    // Stops after the current note.
     stop() {
       if (!shared.run || shared.run.stopping) return;
       shared.run.stopping = true;

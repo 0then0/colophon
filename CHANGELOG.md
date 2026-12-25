@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-26
+
 ### Added
 
 - Select existing books in the Goodreads import preview in Obsidian to update their status and finish date.
@@ -168,7 +170,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Example vault with ten public domain books and neutral placeholder covers.
 - Checks for locales, generated files, the example vault and personal data, run in CI.
 
-[Unreleased]: https://github.com/0then0/colophon/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/0then0/colophon/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/0then0/colophon/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/0then0/colophon/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/0then0/colophon/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/0then0/colophon/compare/v0.9.0...v0.10.0

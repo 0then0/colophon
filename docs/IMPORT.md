@@ -10,29 +10,53 @@ The importers work locally, and covers are [added by you](#covers). Earlier impo
 by `goodreads_id` for Goodreads and by `storygraph_id` or `storygraph_row` for StoryGraph. Inside Obsidian, the preview
 also flags possible duplicate editions by ISBN before creating new notes.
 
-To add highlights to a book you already have, use [Import KOReader highlights](#import-koreader-highlights) on its book page.
+To add [KOReader highlights](#import-koreader-highlights) to existing notes, open the Import page for several books
+or the book page for one book.
 
 To take your Colophon library to StoryGraph, use [Export to StoryGraph](#export-to-storygraph).
 
 ## Import KOReader highlights
 
-1. Enable the JSON export format in KOReader. With the book open, choose **Export all notes in current book**.
+Enable JSON export in KOReader. Colophon reads the file locally and accepts the `json/1.0.0` format from the
+[KOReader exporter](https://github.com/koreader/koreader/blob/v2026.07.1/plugins/exporter.koplugin/target/json.lua#L31-L68).
+Both previews report skipped entries without a text highlight, including image-only entries.
+
+### Several books
+
+1. Export notes from several books together in KOReader. The JSON file has one `version` and `created_on` at
+   the top level and a `documents` array with the books and their entries.
+2. Open `Books/Import` in Obsidian, select **KOReader** and choose the JSON file (up to 10 MB).
+3. Check each title, author list and matching note path. The preview counts new and previously imported quotes.
+   Expand a book to see the highlights, comments and positions. Check the quotes you want. All start unchecked.
+4. Choose **Add selected quotes**. Colophon checks the matches again and reads the current markers when saving
+   each note. A changed or ambiguous match is skipped. A failed write is listed with its path and error.
+   Other books can still be saved. Review the refreshed preview and select the remaining quotes to retry.
+
+Colophon looks throughout the vault for a single note with `type: book`, a matching `title` and the same authors.
+The `author` property can be a name or a list. KOReader separates names with line breaks. Case, extra whitespace
+and author order do not matter. A missing author, no match or several matches prevent an import for that book.
+If several exported books match the same note, all are skipped. The preview explains each skip.
+This import never creates notes or changes properties.
+
+### One book
+
+1. With the book open in KOReader, choose **Export all notes in current book**.
 2. Open the target book in Obsidian and choose **Import KOReader highlights**. Select the `.json` file exported by KOReader.
 3. Check the exported title and author against the target note path. Review the selected highlights, their comments
    and their positions. Clear the checkboxes for any quotes you want to leave out, then choose **Add selected quotes**.
 
-Colophon reads the file locally and accepts the single-book `json/1.0.0` format from the
-[KOReader exporter](https://github.com/koreader/koreader/blob/v2026.07.1/plugins/exporter.koplugin/target/json.lua).
-The preview reports skipped entries without a text highlight, including image-only entries.
+### Where the quotes go
 
 The `Quotes` heading follows the book's template if present. If the note has no quotes heading, Colophon creates one
 using the current interface language. Each highlight is a Markdown blockquote with its comment and position alongside it.
-Colophon uses a hidden marker for each imported highlight, so a later export adds only newly selected highlights and
-keeps any edits you made to the imported quotes and comments. Keep the marker with its quote to retain this behaviour.
+Manual quotes and other sections stay intact. Both import paths use the same hidden marker for each highlight.
+Keep the marker with its quote so later imports recognise it even after you edit the quote or comment.
+Highlights you left unchecked remain available in either preview.
 
 ## Import inside Obsidian
 
-The Import page needs only Dataview. It uses the same Goodreads and StoryGraph conversion code as the terminal commands
+The Import page needs only Dataview. For KOReader JSON, follow [Several books](#several-books).
+For CSV files it uses the same Goodreads and StoryGraph conversion code as the terminal commands
 (`Colophon/goodreads.js` and `Colophon/storygraph.js`).
 
 1. Open the `Import` note (installed next to `Statistics`; the statistics page links to it at the bottom). Any note

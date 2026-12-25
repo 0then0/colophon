@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Import selected highlights and comments from a multi-book KOReader JSON export on the Import page.
+  Review each match by title and authors before adding quotes to existing notes. Both import paths skip
+  previously imported highlights.
+
 ## [0.13.0] - 2026-12-26
 
 ### Added

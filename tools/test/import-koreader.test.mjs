@@ -261,3 +261,26 @@ test('reuses a Setext Quotes heading and inserts before the next heading’s fir
   assert.ok(vault.text.endsWith(nextSection));
   assert.doesNotMatch(vault.text, /^## Quotes$/m);
 });
+
+test('group exports use one version and timestamp and keep single-book highlight IDs', async () => {
+  const { version, created_on, ...book } = exportBook([highlight(), { sort: 'bookmark' }]);
+  const documents = [book, { title: 'Untitled author', entries: {} }];
+  const group = { version, created_on, documents };
+  const parse = (data) => importer.parseExport(JSON.stringify(data), true);
+  const result = await parse(group);
+  assert.deepEqual(result.documents[0], await preview(book.entries));
+  assert.equal(result.documents[0].skipped, 1);
+  assert.equal(result.documents[1].author, '');
+  assert.deepEqual(result.documents[1].highlights, []);
+  for (const data of [
+    { documents },
+    { ...group, version: 'json/2.0.0' },
+    { ...group, created_on: 'yesterday' },
+    exportBook([highlight()]),
+    { ...group, documents: [] },
+    { ...group, documents: { book } },
+    { ...group, documents: [book, null] },
+    { ...group, documents: [book, { ...book, entries: [{ note: 12 }] }] },
+  ])
+    assert.deepEqual(await parse(data), { error: 'invalid' });
+});

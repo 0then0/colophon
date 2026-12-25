@@ -1560,3 +1560,226 @@ for (const service of ['storygraph', 'goodreads']) {
     assert.deepEqual(vault.creates, []);
   });
 }
+
+// ---- KOReader ---------------------------------------------------------------------------------
+
+const groupSource = (documents) =>
+  source(
+    JSON.stringify({ version: 'json/1.0.0', created_on: 1784550000, documents }),
+    'books.json',
+  );
+const documentOf = (author, title = 'Same title') => ({
+  title,
+  author,
+  entries: [1, 2].map((page) => ({ page, text: `Line ${page}`, note: `Note ${page}` })),
+});
+const bookNote = (authors) =>
+  `---\ntype: book\ntitle: Same title\nauthor: ${authors}\ncustom: keep\n---\n\n## Quotes\n\n> Manual\n\n## Notes\n\nKeep this.\n`;
+const firstPath = `${LIBRARY}/First.md`;
+const secondPath = 'Elsewhere/Second.md';
+const firstNote = bookNote('\n  - Jane Doe\n  - Alan Poe');
+const secondNote = bookNote('Marta Hill');
+const groupBooks = [documentOf('Alan Poe\nJane Doe'), documentOf('Marta Hill')];
+
+const previewGroup = async (documents = groupBooks, notes = {}) => {
+  const vault = makeVault({ [firstPath]: firstNote, [secondPath]: secondNote, ...notes });
+  const writes = [];
+  vault.process = async ({ path }, change) => {
+    await vault.faults.process?.(path);
+    const text = change(vault.files.get(path));
+    writes.push(path);
+    vault.external(path, text);
+  };
+  // Exercise the same module wiring and read-only Properties calls as the real view.
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const load = new AsyncFunction('dv', 'root', 'window', read(path.join(COLOPHON, 'lib.js')));
+  const lib = await load({ app: { vault, fileManager: vault.fileManager } }, 'Colophon', {});
+  const engine = await lib.loadImport();
+  const session = engine.createSession();
+  await session.configure({ service: 'koreader' });
+  await session.load(groupSource(documents));
+  assert.equal(session.state, 'preview', JSON.stringify(session.error));
+  const choose = (index, line, checked = true) => {
+    const book = session.plan.books[index];
+    session.chooseQuote(book, book.highlights[line - 1].id, checked);
+  };
+  return { vault, engine, session, choose, writes, lib };
+};
+
+test('KOReader: match full author lists and scalar authors, skip missing and ambiguous matches', async () => {
+  const duplicate = bookNote('[Another Author]');
+  const { session, vault, choose, writes } = await previewGroup(
+    [
+      documentOf(' Alan  Poe\r\nJANE DOE ', 'same TITLE '),
+      groupBooks[1],
+      documentOf('Jane Doe'),
+      documentOf(''),
+      documentOf(undefined),
+      documentOf('Unknown Author'),
+      documentOf('Another Author'),
+    ],
+    {
+      'A.md': duplicate,
+      'B.md': duplicate,
+      'Other.md': secondNote.replace('type: book', 'type: summary'),
+    },
+  );
+  assert.deepEqual(
+    session.plan.books.map((book) => book.reason ?? book.path),
+    [
+      firstPath,
+      secondPath,
+      'koreader.noMatch',
+      'koreader.noAuthor',
+      'koreader.noAuthor',
+      'koreader.noAuthor',
+      'koreader.ambiguous',
+    ],
+  );
+  assert.equal(await session.confirm(), 'idle');
+  choose(0, 1);
+  choose(0, 2);
+  choose(0, 2, false);
+  choose(1, 2);
+  assert.deepEqual(writes, []);
+  assert.equal(vault.files.get(firstPath), firstNote);
+  assert.equal(await session.confirm(), 'done');
+  assert.deepEqual(writes, [firstPath, secondPath]);
+  for (const [path, original, line] of [
+    [firstPath, firstNote, 1],
+    [secondPath, secondNote, 2],
+  ]) {
+    const note = vault.files.get(path);
+    assert.ok(note.includes(`> Line ${line}\n\n**Comment:** Note ${line}`));
+    assert.ok(!note.includes(`Line ${3 - line}`));
+    assert.equal(note.replace(/<!-- colophon:koreader:[\s\S]+?(?=## Notes)/, ''), original);
+  }
+  assert.equal(vault.files.get('A.md'), duplicate);
+  assert.equal(vault.files.get('B.md'), duplicate);
+  assert.deepEqual(vault.creates, []);
+});
+
+test('KOReader: equivalent YAML spellings of type cannot hide a second matching note', async () => {
+  const copy = firstNote.replace('type: book', 'type: >-\n  book');
+  const { session, vault, choose, writes } = await previewGroup(groupBooks, { 'Copy.md': copy });
+  assert.equal(session.plan.books[0].reason, 'koreader.ambiguous');
+  assert.equal(session.plan.books[0].path, undefined);
+  choose(0, 1);
+  assert.equal(await session.confirm(), 'idle');
+  assert.deepEqual(writes, []);
+  assert.equal(vault.files.get(firstPath), firstNote);
+  assert.equal(vault.files.get('Copy.md'), copy);
+});
+
+test('KOReader: malformed unrelated YAML does not block import, but a read failure blocks confirmation', async () => {
+  const draft = '---\ntype: draft\ntags: [todo\n---\nDraft';
+  const { session, vault, choose, writes } = await previewGroup(groupBooks, { 'Draft.md': draft });
+  choose(0, 1);
+  assert.equal(await session.confirm(), 'done');
+  assert.deepEqual(writes, [firstPath]);
+  assert.equal(vault.files.get('Draft.md'), draft);
+
+  choose(1, 1);
+  vault.faults.edit = (path) => {
+    if (path === firstPath) throw new Error('Cannot read properties');
+  };
+  assert.equal(await session.confirm(), 'error');
+  assert.match(session.error.details.message, /Cannot read properties/);
+  assert.deepEqual(writes, [firstPath]);
+});
+
+test('KOReader: all documents claiming a single note are excluded, other books can proceed', async () => {
+  const { session, choose, writes } = await previewGroup([...groupBooks, documentOf('marta hill')]);
+  assert.deepEqual(
+    session.plan.books.map((book) => book.reason),
+    [undefined, 'koreader.conflict', 'koreader.conflict'],
+  );
+  choose(1, 1);
+  choose(2, 1);
+  assert.equal(await session.confirm(), 'idle');
+  choose(0, 1);
+  assert.equal(await session.confirm(), 'done');
+  assert.deepEqual(writes, [firstPath]);
+});
+
+test('KOReader: a new duplicate after preview or a changed author during the atomic edit prevents writing', async () => {
+  const { vault, session, engine, choose, writes } = await previewGroup();
+  choose(0, 1);
+  choose(1, 1);
+  vault.external('Copy.md', firstNote);
+  vault.faults.process = (path) => {
+    vault.files.set(path, secondNote.replace('Marta Hill', 'New author'));
+  };
+  assert.equal(await session.confirm(), 'done');
+  assert.deepEqual(engine.shared.last.changed, [firstPath, secondPath]);
+  assert.deepEqual(writes, []);
+  assert.equal(vault.files.get(firstPath), firstNote);
+  assert.equal(vault.files.get(secondPath), secondNote.replace('Marta Hill', 'New author'));
+});
+
+test('KOReader: recheck concurrent changes and skip only the book that gained a duplicate', async () => {
+  const { vault, session, engine, choose, writes } = await previewGroup();
+  choose(0, 1);
+  choose(1, 2);
+  const touched = new Set();
+  vault.faults.process = (path) => {
+    if (touched.has(path)) return;
+    touched.add(path);
+    if (path === firstPath) vault.external('Journal.md', 'Daily notes');
+    else vault.external('Copy.md', secondNote.replace('type: book', 'type: >-\n  book'));
+  };
+  assert.equal(await session.confirm(), 'done');
+  assert.deepEqual(writes, [firstPath]);
+  assert.deepEqual(engine.shared.last.changed, [secondPath]);
+  assert.equal(vault.files.get(secondPath), secondNote);
+  assert.equal(vault.files.get(firstPath).match(/<!-- colophon:koreader:/g).length, 1);
+});
+
+test('KOReader: failed notes can be retried without duplicating successful writes', async () => {
+  const { vault, session, engine, choose, writes } = await previewGroup();
+  vault.faults.process = (path) => {
+    if (path === firstPath) throw new Error('Write failed');
+  };
+  choose(0, 1);
+  choose(1, 2);
+  assert.equal(await session.confirm(), 'done');
+  assert.deepEqual(engine.shared.last.failed, [{ name: firstPath, message: 'Write failed' }]);
+  assert.deepEqual(engine.shared.last.updated, [secondPath]);
+  assert.deepEqual(
+    session.plan.books.map((book) => book.fresh),
+    [2, 1],
+  );
+  const saved = vault.files.get(secondPath);
+  delete vault.faults.process;
+  choose(0, 1);
+  choose(1, 2);
+  assert.equal(await session.confirm(), 'done');
+  assert.deepEqual(writes, [secondPath, firstPath]);
+  assert.equal(vault.files.get(secondPath), saved);
+  assert.deepEqual(
+    session.plan.books.map((book) => book.fresh),
+    [1, 1],
+  );
+});
+
+test('KOReader: single and group imports share markers, including ones added after preview', async () => {
+  const { vault, session, engine, choose, lib } = await previewGroup();
+  const importer = await lib.loadKoreader();
+  const single = await importer.parseExport(
+    JSON.stringify({
+      ...groupBooks[0],
+      version: 'json/1.0.0',
+      created_on: 1784550100,
+    }),
+  );
+  choose(0, 1);
+  choose(0, 2);
+  const file = vault.getFileByPath(firstPath);
+  const format = await lib.quoteFormat();
+  assert.equal(await importer.importQuotes(vault, file, [single.highlights[0]], format), 1);
+  assert.equal(await session.confirm(), 'done');
+  assert.equal(engine.shared.last.added, 1);
+  assert.equal(session.plan.books[0].fresh, 0);
+  assert.equal(await importer.importQuotes(vault, file, single.highlights, format), 0);
+  assert.equal(vault.files.get(firstPath).match(/<!-- colophon:koreader:/g).length, 2);
+});

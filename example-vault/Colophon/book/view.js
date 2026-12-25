@@ -307,16 +307,13 @@ if (page.type === 'book' && noteFile) {
     add.hidden = true;
 
     let importer;
-    let rows = [];
+    let highlights = [];
+    const selected = new Set();
     let saving = false;
     dialog.addEventListener('cancel', (event) => {
       if (saving) event.preventDefault();
     });
-    const position = ({ chapter, page, location }) =>
-      joinList(
-        [chapter, page === '' ? String(location) : t('koreader.page', { page })].filter(Boolean),
-      );
-    const updateAdd = () => (add.disabled = !rows.some(({ checkbox }) => checkbox.checked));
+    const updateAdd = () => (add.disabled = saving || !selected.size);
 
     input.addEventListener('change', async () => {
       const file = input.files?.[0];
@@ -325,7 +322,7 @@ if (page.type === 'book' && noteFile) {
       fileName.setText(file.name);
       choose.disabled = true;
       add.hidden = true;
-      rows = [];
+      selected.clear();
       preview.empty();
       status.setText(t('koreader.loading'));
       try {
@@ -347,35 +344,15 @@ if (page.type === 'book' && noteFile) {
           details.createEl('dt', { text: label });
           details.createEl('dd', { text: value });
         }
-        if (result.skipped)
-          preview.createEl('p', { text: t('koreader.skipped', { count: result.skipped }) });
-        status.setText('');
-        if (!result.highlights.length) {
-          status.setText(t('koreader.empty'));
-          return;
-        }
-        const highlights = preview.createEl('ul', { cls: 'book-detail__koreader-list' });
-        rows = result.highlights.map((highlight) => {
-          const item = highlights.createEl('li');
-          const label = item.createEl('label');
-          const checkbox = label.createEl('input', { attr: { type: 'checkbox' } });
-          checkbox.disabled = known.has(highlight.id);
-          checkbox.checked = !checkbox.disabled;
-          checkbox.addEventListener('change', updateAdd);
-          label.createSpan({ text: highlight.text });
-          if (checkbox.disabled) item.createDiv({ text: t('koreader.alreadyImported') });
-          const where = position(highlight);
-          for (const [label, value] of [
-            [t('koreader.commentLabel'), highlight.note],
-            [t('koreader.positionLabel'), where],
-          ]) {
-            if (!value.trim()) continue;
-            const detail = item.createDiv({ cls: 'book-detail__koreader-entry-detail' });
-            detail.createEl('strong', { text: label });
-            detail.createSpan({ text: value });
-          }
-          return { checkbox, highlight };
+        highlights = result.highlights;
+        for (const { id } of highlights) if (!known.has(id)) selected.add(id);
+        colophon.drawHighlights(preview, { ...result, known, selected }, (id, checked) => {
+          if (checked) selected.add(id);
+          else selected.delete(id);
+          updateAdd();
         });
+        status.setText(highlights.length ? '' : t('koreader.empty'));
+        if (!highlights.length) return;
         add.hidden = false;
         updateAdd();
       } catch (error) {
@@ -386,29 +363,20 @@ if (page.type === 'book' && noteFile) {
     });
 
     add.addEventListener('click', async () => {
-      const selected = rows
-        .filter(({ checkbox }) => checkbox.checked)
-        .map(({ highlight }) => highlight);
-      if (saving || !selected.length) return;
+      const quotes = highlights.filter(({ id }) => selected.has(id));
+      if (saving || !quotes.length) return;
       saving = choose.disabled = add.disabled = close.disabled = true;
       try {
-        const headings = await colophon.loadQuoteHeadings();
+        const format = await colophon.quoteFormat();
         if (app.vault.getAbstractFileByPath(noteFile.path) !== noteFile) {
           status.setText(t('koreader.targetMissing'));
           return;
         }
-        const added = await importer.importQuotes(app.vault, noteFile, selected, {
-          headings,
-          quoteHeading: t('template.quotes'),
-          commentLabel: t('koreader.commentLabel'),
-          positionLabel: t('koreader.positionLabel'),
-          invalidNote: t('koreader.invalidNote'),
-          position,
-        });
-        rows = [];
+        const added = await importer.importQuotes(app.vault, noteFile, quotes, format);
+        selected.clear();
         preview.empty();
         add.hidden = true;
-        status.setText(t('koreader.result', { count: added, skipped: selected.length - added }));
+        status.setText(t('koreader.result', { count: added, skipped: quotes.length - added }));
       } catch (error) {
         status.setText(t('error.saveFailed', { message: error.message }));
       } finally {

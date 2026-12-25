@@ -16,28 +16,41 @@ const isEntry = (entry) =>
 const lineBreaks = (text) => (text ?? '').replace(/\r\n?/g, '\n');
 const positionValue = (value) =>
   (typeof value === 'string' ? lineBreaks(value).trim() : value) ?? '';
-const parseExport = async (json) => {
-  let book;
+const parseExport = async (json, group = false) => {
+  let data;
   try {
-    book = JSON.parse(json);
+    data = JSON.parse(json);
   } catch {
     return { error: 'invalid' };
   }
-  if (!isRecord(book) || book.version !== VERSION || !Number.isInteger(book.created_on))
+  if (!isRecord(data) || data.version !== VERSION || !Number.isInteger(data.created_on))
     return { error: 'invalid' };
-  if (Object.hasOwn(book, 'documents')) return { error: 'multiple' };
-  if (typeof book.title !== 'string' || !book.title.trim() || typeof book.author !== 'string')
-    return { error: 'invalid' };
+  if (!group && Object.hasOwn(data, 'documents')) return { error: 'multiple' };
+  const books = group ? data.documents : [data];
+  if (!Array.isArray(books) || !books.length) return { error: 'invalid' };
+  const sha256Hex = await loadSha256();
+  const documents = books.map((book) => parseBook(book, sha256Hex, group));
+  if (documents.some((book) => !book)) return { error: 'invalid' };
+  return group ? { documents } : documents[0];
+};
+
+const parseBook = (book, sha256Hex, group) => {
+  if (
+    !isRecord(book) ||
+    typeof book.title !== 'string' ||
+    !book.title.trim() ||
+    (typeof book.author !== 'string' && !(group && book.author == null))
+  )
+    return null;
 
   // RapidJSON encodes an empty Lua table as an object with the exporter's settings.
   const { entries } = book;
   const rows = isRecord(entries) && Object.keys(entries).length === 0 ? [] : entries;
-  if (!Array.isArray(rows) || !rows.every(isEntry)) return { error: 'invalid' };
+  if (!Array.isArray(rows) || !rows.every(isEntry)) return null;
 
   const textRows = rows.filter(
     (entry) => (entry.sort == null || entry.sort === 'highlight') && entry.text?.trim(),
   );
-  const sha256Hex = await loadSha256();
   const highlights = textRows.map((entry) => {
     const text = lineBreaks(entry.text);
     const chapter = lineBreaks(entry.chapter).trim();
@@ -52,10 +65,43 @@ const parseExport = async (json) => {
   });
   return {
     title: book.title,
-    author: book.author,
-    highlights,
+    author: book.author ?? '',
+    highlights: [...new Map(highlights.map((item) => [item.id, item])).values()],
     skipped: rows.length - textRows.length,
   };
+};
+
+// KOReader separates authors with newlines. A Colophon author can be a scalar or a list.
+// Compare the full set of names, keeping punctuation (including commas) within each name.
+const normalize = (text) => text.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+const bookKey = ({ title, author }) => {
+  if (typeof title !== 'string' || !title.trim()) return null;
+  const values = Array.isArray(author) ? author : [author];
+  if (values.some((value) => typeof value !== 'string')) return null;
+  const names = values
+    .flatMap((value) => lineBreaks(value).split('\n'))
+    .map(normalize)
+    .filter(Boolean);
+  if (!names.length || names.includes('unknown author')) return null;
+  return JSON.stringify([normalize(title), [...new Set(names)].sort()]);
+};
+
+const planDocuments = (documents, matches) => {
+  const claimed = new Set();
+  const conflicts = new Set();
+  const books = documents.map((book) => {
+    const id = bookKey(book);
+    const paths = matches.get(id);
+    if (!id) return { ...book, reason: 'koreader.noAuthor' };
+    if (!paths?.length) return { ...book, reason: 'koreader.noMatch' };
+    if (paths.length > 1) return { ...book, reason: 'koreader.ambiguous' };
+    const [path] = paths;
+    if (claimed.has(path)) conflicts.add(path);
+    claimed.add(path);
+    return { ...book, id, path };
+  });
+  for (const book of books) if (conflicts.has(book.path)) book.reason = 'koreader.conflict';
+  return books;
 };
 
 const importedIds = (note) =>
@@ -195,12 +241,13 @@ const appendQuotes = (note, highlights, format) => {
   );
 };
 
-const importQuotes = async (vault, file, selected, format) => {
+const importQuotes = async (vault, file, selected, format, validate) => {
   if (!selected.length) return 0;
   const noChanges = Symbol();
   let added = 0;
   try {
     await vault.process(file, (note) => {
+      validate?.(note);
       const seen = importedIds(note);
       const newQuotes = selected.filter(({ id }) => {
         if (seen.has(id)) return false;
@@ -218,4 +265,4 @@ const importQuotes = async (vault, file, selected, format) => {
   return added;
 };
 
-return { parseExport, importedIds, importQuotes, quoteText };
+return { parseExport, bookKey, planDocuments, importedIds, importQuotes, quoteText };

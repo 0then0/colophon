@@ -1,4 +1,4 @@
-// Colophon import engine: the part of the StoryGraph and Goodreads imports that talks to the vault.
+// Colophon import engine: the part of the imports that talks to the vault.
 //
 // A function body like model.js: no arguments, returns the API object. It gets everything it uses
 // from create(...), and of Obsidian it uses the public Vault and FileManager APIs. No file system paths, no Node, no
@@ -9,11 +9,24 @@
 //   model     Colophon/model.js, evaluated
 //   core      Colophon/storygraph.js, evaluated
 //   goodreads Colophon/goodreads.js, evaluated with core
+//   koreader  Colophon/book/koreader.js, evaluated
+//   quoteFormat, readProperties  shared with the book page and reading queue
 //   root      vault path of the Colophon folder
 //   registry  an object shared by every import view of this Obsidian instance
 const SCAN_BATCH = 8;
 
-const create = ({ vault, fileManager, model, core, goodreads, root, registry }) => {
+const create = ({
+  vault,
+  fileManager,
+  model,
+  core,
+  goodreads,
+  koreader,
+  quoteFormat,
+  readProperties,
+  root,
+  registry,
+}) => {
   const adapter = vault.adapter;
   const { LIMITS } = core;
   // One run at a time for the whole instance, whatever number of import views is open. `last` is
@@ -61,6 +74,7 @@ const create = ({ vault, fileManager, model, core, goodreads, root, registry }) 
         /^\d+$/.test(data?.goodreads_id) ? [data.goodreads_id] : goodreads.noteIdentities(text),
       plan: goodreads.plan,
     },
+    koreader: { label: 'KOReader' },
   };
 
   const describe = (error) =>
@@ -112,18 +126,20 @@ const create = ({ vault, fileManager, model, core, goodreads, root, registry }) 
     ),
   ];
 
-  const bookProperties = (text) => {
+  const frontmatter = (text) => {
     const opening = /^\uFEFF?---[ \t]*\r?\n/.exec(text);
     if (!opening) return null;
     const rest = text.slice(opening[0].length);
     const end = rest.search(/^---[ \t]*$/m);
-    if (end < 0) return null;
+    return end < 0 ? null : rest.slice(0, end);
+  };
+
+  const bookProperties = (text) => {
+    const yaml = frontmatter(text);
+    if (!yaml) return null;
     // Read the book properties from the top-level mapping. A plain scalar can continue on
     // indented lines, so include those lines when checking its value.
-    const lines = rest
-      .slice(0, end)
-      .split(/\r?\n/)
-      .filter((line) => !/^[ \t]*(?:#.*)?$/.test(line));
+    const lines = yaml.split(/\r?\n/).filter((line) => !/^[ \t]*(?:#.*)?$/.test(line));
     const indent = /^ */.exec(lines[0] ?? '')[0];
     const fields =
       /^(["']?)(type|isbn|isbn13|status|finished|goodreads_id)\1[ \t]*:[ \t]*(?:"([^"]*)"|'([^']*)'|([^#'"]*?))(?:[ \t]+#.*)?[ \t]*$/;
@@ -156,7 +172,7 @@ const create = ({ vault, fileManager, model, core, goodreads, root, registry }) 
             if (await adapter.exists(path)) throw error;
             return;
           }
-          visit(path, text);
+          await visit(path, text);
         }),
       );
     }
@@ -221,11 +237,76 @@ const create = ({ vault, fileManager, model, core, goodreads, root, registry }) 
       const header = new Set((records[0] ?? []).map((name) => name.trim()));
       const other = Object.entries(SERVICES).find(
         ([name, { columns }]) =>
-          name !== choice.service && columns.every((column) => header.has(column)),
+          name !== choice.service && columns?.every((column) => header.has(column)),
       );
       if (other) throw new ImportError('wrongSource', { source: other[1].label });
       throw error;
     }
+  };
+
+  // Let Obsidian parse type as well as title and authors. Filtering by a single-line
+  // type first could hide a second match written with a YAML block scalar.
+  const quoteIdentity = async (path, text) => {
+    if (!frontmatter(text)) return null;
+    const file = vault.getFileByPath(path);
+    if (!file) {
+      // A file not indexed yet could make an otherwise unique match ambiguous.
+      if (await adapter.exists(path)) throw new ImportError('unreadable', { message: path });
+      return null;
+    }
+    try {
+      const data = await readProperties(file);
+      return data?.type === 'book' ? koreader.bookKey(data) : null;
+    } catch (error) {
+      // Obsidian exposes no Properties for malformed YAML. Keep failing closed for
+      // apparent book notes and for any I/O failure that could hide a second match.
+      if (error?.name === 'YAMLParseError' && !bookProperties(text)) return null;
+      throw error;
+    }
+  };
+
+  const buildQuotes = async (text, library, headings) => {
+    const { documents } = await koreader.parseExport(text, true);
+    if (!documents) throw new ImportError('koreader');
+    const wanted = new Set(documents.map(koreader.bookKey).filter(Boolean));
+    const matches = new Map();
+    const identities = new Map();
+    const notes = new Map();
+    // Like Statistics, consider type: book notes throughout the vault.
+    await scanFolders('', (_, { files }) =>
+      readNotes(files.filter(isMarkdown), async (path, note) => {
+        const id = await quoteIdentity(path, note);
+        if (!wanted.has(id)) return;
+        identities.set(path, [id]);
+        if (!matches.has(id)) matches.set(id, []);
+        matches.get(id).push(path);
+        notes.set(path, note);
+      }),
+    );
+    const books = koreader.planDocuments(documents, matches);
+    const updates = new Map();
+    for (const book of books) {
+      if (!book.path) continue;
+      const note = notes.get(book.path);
+      book.known = koreader.importedIds(note);
+      book.fresh = book.highlights.filter(({ id }) => !book.known.has(id)).length;
+      book.selected = new Set();
+      if (book.reason) continue;
+      book.yaml = frontmatter(note);
+      updates.set(book.id, book);
+    }
+    return {
+      service: 'koreader',
+      label: SERVICES.koreader.label,
+      digest: core.sha256Hex(text),
+      library,
+      headings,
+      books,
+      updates,
+      selected: new Set(),
+      toCreate: [],
+      found: { identities, top: [] },
+    };
   };
 
   // choice: { service, options } as the page set it when the file was read.
@@ -235,6 +316,7 @@ const create = ({ vault, fileManager, model, core, goodreads, root, registry }) 
     if (text.length > LIMITS.fileBytes)
       throw new core.CsvError('tooLarge', { limit: LIMITS.fileBytes });
     const { catalog, library, headings } = await context();
+    if (choice.service === 'koreader') return buildQuotes(text, library, headings);
     const service = SERVICES[choice.service];
     const input = convert(core.parseCsv(text, { maxRecords: LIMITS.rows + 1 }), catalog, choice);
     const byIsbn = new Map();
@@ -331,20 +413,22 @@ const create = ({ vault, fileManager, model, core, goodreads, root, registry }) 
   // Source and creation changes invalidate the whole preview. A changed update target
   // is skipped individually in write(), so other confirmed notes can still be saved.
   const signature = (plan) =>
-    JSON.stringify([
-      plan.service,
-      plan.options,
-      plan.library,
-      plan.headings,
-      plan.rows,
-      plan.fresh.map((book) => [plan.names.get(book.id), book, plan.duplicates.get(book.id)]),
-      plan.known.map((book) =>
-        plan.service === 'goodreads'
-          ? [book.id, book.title, book.shelf, book.status, book.finished]
-          : book.id,
-      ),
-      plan.skipped,
-    ]);
+    plan.service === 'koreader'
+      ? JSON.stringify([plan.service, plan.digest, plan.library, plan.headings])
+      : JSON.stringify([
+          plan.service,
+          plan.options,
+          plan.library,
+          plan.headings,
+          plan.rows,
+          plan.fresh.map((book) => [plan.names.get(book.id), book, plan.duplicates.get(book.id)]),
+          plan.known.map((book) =>
+            plan.service === 'goodreads'
+              ? [book.id, book.title, book.shelf, book.status, book.finished]
+              : book.id,
+          ),
+          plan.skipped,
+        ]);
 
   // ---- Run -----------------------------------------------------------------------------------
   // Start before the confirmation scan: sync can add a duplicate to a folder already listed.
@@ -370,13 +454,16 @@ const create = ({ vault, fileManager, model, core, goodreads, root, registry }) 
   // Write one note at a time. Completed writes stay if the import stops.
   const write = async (plan, run, preview, { dirty, own }) => {
     const selected = [...preview.selected].map((id) => preview.updates.get(id));
+    const quotes = plan.service === 'koreader';
     const identitiesOf = SERVICES[plan.service].identities;
+    const format = quotes ? await quoteFormat() : null;
     const result = {
       service: plan.label,
       file: run.file,
       library: plan.library,
       total: run.total,
       updated: [],
+      ...(quotes ? { added: 0 } : {}),
       changed: [],
       skipped:
         plan.service === 'goodreads'
@@ -385,9 +472,11 @@ const create = ({ vault, fileManager, model, core, goodreads, root, registry }) 
             )
           : [],
       created: [],
-      skippedDuplicates: plan.fresh
-        .filter((book) => plan.duplicates.get(book.id)?.action === 'skip')
-        .map(({ row, title }) => ({ row, title })),
+      skippedDuplicates: quotes
+        ? []
+        : plan.fresh
+            .filter((book) => plan.duplicates.get(book.id)?.action === 'skip')
+            .map(({ row, title }) => ({ row, title })),
       existing: [],
       conflicts: [],
       failed: [],
@@ -421,7 +510,8 @@ const create = ({ vault, fileManager, model, core, goodreads, root, registry }) 
       let ids = [];
       try {
         const text = await adapter.read(path);
-        if (inLibrary(path)) ids = identitiesOf(text);
+        if (quotes) ids = [await quoteIdentity(path, text)].filter(Boolean);
+        else if (inLibrary(path)) ids = identitiesOf(text);
         else {
           const id = bookProperties(text)?.goodreads_id;
           if (preview.selected.has(id)) ids = [id];
@@ -479,6 +569,34 @@ const create = ({ vault, fileManager, model, core, goodreads, root, registry }) 
       return { type: 'created' };
     };
 
+    const updateQuotes = async (book, retry = true) => {
+      const { id, path } = book;
+      const current = plan.updates.get(id);
+      if (current?.path !== path) return false;
+      await refresh();
+      const matches = byIdentity.get(id);
+      const file = vault.getFileByPath(path);
+      if (!file || matches?.size !== 1 || !matches.has(path)) return false;
+      const highlights = book.highlights.filter((item) => book.selected.has(item.id));
+      try {
+        const added = await koreader.importQuotes(vault, file, highlights, format, (note) => {
+          if (file.path !== path || frontmatter(note) !== current.yaml)
+            throw new ImportError('changed');
+          // Recheck other candidates outside the atomic edit, just as for Goodreads.
+          if (dirty.size) throw new ImportError('recheck');
+        });
+        result.added += added;
+        if (added) result.updated.push(path);
+        else result.existing.push(path);
+        return true;
+      } catch (error) {
+        if (!(error instanceof ImportError)) throw error;
+        if (error.code === 'recheck' && retry) return updateQuotes(book, false);
+        if (error.code === 'changed' || error.code === 'recheck') return false;
+        throw error;
+      }
+    };
+
     // Compare the confirmed snapshot with the new scan, then check the target again inside
     // the same Properties edit. Throwing aborts the edit without reserializing a changed note.
     const updateNote = async (book, retry = true) => {
@@ -522,7 +640,7 @@ const create = ({ vault, fileManager, model, core, goodreads, root, registry }) 
 
     let done = 0;
     try {
-      if (!(await adapter.exists(plan.library))) {
+      if (!quotes && !(await adapter.exists(plan.library))) {
         try {
           await vault.createFolder(plan.library);
         } catch (error) {
@@ -532,7 +650,9 @@ const create = ({ vault, fileManager, model, core, goodreads, root, registry }) 
       for (const book of selected) {
         if (run.stopping) break;
         try {
-          if (await updateNote(book)) result.updated.push(book.path);
+          if (quotes) {
+            if (!(await updateQuotes(book))) result.changed.push(book.path);
+          } else if (await updateNote(book)) result.updated.push(book.path);
           else result.changed.push(book.path);
         } catch (error) {
           result.failed.push({ name: book.path, message: String(error?.message ?? error) });
@@ -632,6 +752,20 @@ const create = ({ vault, fileManager, model, core, goodreads, root, registry }) 
         notify();
       },
 
+      chooseQuote(book, id, checked) {
+        if (
+          closed ||
+          shared.run ||
+          session.plan?.updates.get(book.id) !== book ||
+          book.known.has(id)
+        )
+          return;
+        if (checked) book.selected.add(id);
+        else book.selected.delete(id);
+        if (book.selected.size) session.plan.selected.add(book.id);
+        else session.plan.selected.delete(book.id);
+      },
+
       chooseUpdate(id, checked) {
         if (closed || shared.run || !session.plan?.updates.has(id)) return;
         if (checked) session.plan.selected.add(id);
@@ -641,7 +775,7 @@ const create = ({ vault, fileManager, model, core, goodreads, root, registry }) 
 
       chooseDuplicate(id, action) {
         if (closed || shared.run || session.state !== 'preview') return;
-        const duplicate = session.plan.duplicates.get(id);
+        const duplicate = session.plan.duplicates?.get(id);
         if (!duplicate || (action !== 'skip' && action !== 'create')) return;
         if (!duplicate.paths.length && action === 'create') session.plan.duplicates.delete(id);
         else duplicate.action = action;
@@ -709,6 +843,7 @@ const create = ({ vault, fileManager, model, core, goodreads, root, registry }) 
         if (closed || shared.run?.session === session) return false;
         if (!Object.hasOwn(SERVICES, service)) return false;
         const changed = service !== session.service;
+        if (changed && (service === 'koreader' || session.service === 'koreader')) session.clear();
         if (changed) session.shelves = null;
         session.options = { ...(options ?? (changed ? {} : session.options)) };
         session.service = service;

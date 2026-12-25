@@ -2,9 +2,8 @@
 //
 // Bootstrap: see Colophon/book/view.js. Errors here are the only English text outside the locale files.
 //
-// The page only draws. The file is parsed and planned by Colophon/storygraph.js or
-// Colophon/goodreads.js and the notes are created by Colophon/import/engine.js. Dataview runs this script again whenever the vault changes
-// (also while notes are being created), so nothing here starts an import on its own and the state
+// The page only draws. Colophon/import/engine.js manages previews and writes. Dataview runs
+// this script again whenever the vault changes, so nothing here starts an import on its own and state
 // lives outside the script: the session of this block and the run shared by all import pages.
 const COLOPHON = 'Colophon';
 const libFile = dv.app.metadataCache.getFirstLinkpathDest(`${COLOPHON}/lib.js`, dv.currentFilePath);
@@ -27,23 +26,29 @@ const { shared, LIMITS, SERVICES } = engine;
 const PAGE = 50; // rows of a list shown at first and added by "Show more"
 
 const summary = (result) =>
-  result.service === 'Goodreads' && result.updated
-    ? t('import.result.goodreads', {
-        created: result.created.length,
-        updated: result.updated.length,
-        skipped:
-          result.skipped.length +
-          result.changed.length +
-          result.skippedDuplicates.length +
-          result.existing.length,
+  result.service === 'KOReader'
+    ? t('koreader.summary', {
+        count: result.added,
+        books: result.updated.length,
+        failed: result.failed.length,
       })
-    : t('import.result.summary', { created: result.created.length, total: result.total });
+    : result.service === 'Goodreads' && result.updated
+      ? t('import.result.goodreads', {
+          created: result.created.length,
+          updated: result.updated.length,
+          skipped:
+            result.skipped.length +
+            result.changed.length +
+            result.skippedDuplicates.length +
+            result.existing.length,
+        })
+      : t('import.result.summary', { created: result.created.length, total: result.total });
 
 // One session per block. Dataview keeps the container when it redraws, so the session is found
 // again; it is closed when the note or the pane goes away.
 const views = (shared.views ??= new WeakMap());
 let entry = views.get(dv.container);
-if (!entry?.session.chooseUpdate) {
+if (!entry?.session.chooseQuote) {
   // An update can replace the view while a session from the previous version is still open.
   entry?.detach?.();
   if (entry && shared.run?.session !== entry.session) entry.session.close();
@@ -59,7 +64,7 @@ if (!entry?.session.chooseUpdate) {
       finished: (result) => {
         if (typeof Notice !== 'function') return;
         new Notice(
-          result.service === 'Goodreads'
+          result.service !== 'StoryGraph'
             ? summary(result)
             : t('import.notice', {
                 source: result.service,
@@ -157,7 +162,6 @@ const fileInput = picker.createEl('input', {
   cls: 'ci-file',
   attr: {
     type: 'file',
-    accept: '.csv,text/csv,text/comma-separated-values',
     'data-ci': 'file',
   },
 });
@@ -169,13 +173,11 @@ fileInput.addEventListener('change', () => {
   entry.shown = {};
   session.load({ name: file.name, size: file.size, read: () => file.text() });
 });
-root.createEl('p', {
-  cls: 'ci-hint',
-  text: t('import.limits', {
-    size: LIMITS.fileBytes / 1024 / 1024,
-    rows: LIMITS.rows,
-    field: LIMITS.fieldLength,
-  }),
+const limits = root.createEl('p', { cls: 'ci-hint' });
+const csvLimits = t('import.limits', {
+  size: LIMITS.fileBytes / 1024 / 1024,
+  rows: LIMITS.rows,
+  field: LIMITS.fieldLength,
 });
 const settings = root.createDiv({ cls: 'ci-settings' });
 const body = root.createDiv({ cls: 'ci-body' });
@@ -236,7 +238,10 @@ const drawResult = (result) => {
   });
   group('import.result.created', result.created);
   group('import.result.updated', result.updated ?? []);
-  group('import.result.changed', result.changed ?? []);
+  group(
+    result.service === 'KOReader' ? 'koreader.changed' : 'import.result.changed',
+    result.changed ?? [],
+  );
   group('import.result.skipped', result.skipped ?? [], (book) =>
     t(book.title === undefined ? 'import.row' : 'import.rowTitled', book),
   );
@@ -251,7 +256,10 @@ const drawResult = (result) => {
   if (result.notAttempted) {
     box.createEl('p', { text: t('import.result.notAttempted', { count: result.notAttempted }) });
   }
-  if (result.created.length + (result.updated?.length ?? 0) < result.total)
+  if (
+    result.service !== 'KOReader' &&
+    result.created.length + (result.updated?.length ?? 0) < result.total
+  )
     box.createEl('p', {
       text: t(result.service === 'Goodreads' ? 'import.update.refresh' : 'import.result.rerun'),
     });
@@ -455,6 +463,69 @@ const notesOf = (plan) => {
   return paths;
 };
 
+const drawDocuments = (plan) => {
+  const updateConfirm = () => {
+    const count = [...plan.selected].reduce((n, id) => n + plan.updates.get(id).selected.size, 0);
+    confirm.setText(t('koreader.confirm', { count }));
+    confirm.disabled = !!shared.run || !count;
+  };
+  limited(body, plan.books, 'documents', (li, book) => {
+    const authors = joinList(
+      book.author
+        .split(/\r?\n/)
+        .map((name) => name.trim())
+        .filter(Boolean),
+    );
+    const details = book.reason ? null : li.createEl('details');
+    const header = details ? details.createEl('summary') : li;
+    header.createSpan({
+      cls: 'ci-book-title',
+      text: authors ? t('stats.titleByAuthors', { title: book.title, authors }) : book.title,
+    });
+    if (book.path)
+      header.createSpan({ cls: 'ci-book-file', text: t('import.knownNote', { path: book.path }) });
+    if (book.reason) li.createDiv({ cls: 'ci-book-meta', text: t(book.reason) });
+    if (!book.path) return;
+    const counts = header.createSpan({ cls: 'ci-book-meta' });
+    const updateCounts = () =>
+      counts.setText(
+        t('koreader.counts', {
+          fresh: book.fresh,
+          known: book.highlights.length - book.fresh,
+          selected: book.selected.size,
+        }),
+      );
+    updateCounts();
+    if (!details) return;
+    // Large exports can contain thousands of highlights. Render only opened books.
+    const preview = details.createDiv();
+    details.open = !!book.open;
+    const show = () => {
+      book.open = details.open;
+      if (!book.open || preview.hasChildNodes()) return;
+      colophon.drawHighlights(
+        preview,
+        book,
+        (id, checked) => {
+          session.chooseQuote(book, id, checked);
+          updateCounts();
+          updateConfirm();
+        },
+        !!shared.run,
+      );
+      if (!book.highlights.length) preview.createEl('p', { text: t('koreader.empty') });
+    };
+    details.addEventListener('toggle', show);
+    show();
+  });
+  const actions = body.createDiv({ cls: 'ci-actions' });
+  const confirm = button(actions, '', 'confirm', () => session.confirm());
+  confirm.addClass('mod-cta');
+  updateConfirm();
+  button(actions, t('import.close'), 'close', () => session.clear()).disabled =
+    shared.run?.session === session;
+};
+
 const drawPreview = (plan) => {
   if (session.stale) {
     body.createEl('p', { cls: 'ci-stale', text: t('import.stale'), attr: { role: 'alert' } });
@@ -466,6 +537,7 @@ const drawPreview = (plan) => {
   };
   fact(t('import.source'), plan.label);
   fact(t('import.file'), session.file.name);
+  if (plan.service === 'koreader') return drawDocuments(plan);
   fact(t('import.library'), plan.library);
   fact(t('import.rows'), number(plan.rows));
 
@@ -613,8 +685,17 @@ function draw() {
     radio.checked = radio.value === entry.chosen;
     radio.disabled = !!run;
   }
+  const quotes = entry.chosen === 'koreader';
+  fileInput.accept = quotes
+    ? '.json,application/json'
+    : '.csv,text/csv,text/comma-separated-values';
+  limits.setText(quotes ? t('koreader.hint', { size: LIMITS.fileBytes / 1024 / 1024 }) : csvLimits);
   pickerText.setText(
-    service ? t('import.choose', { source: service.label }) : t('import.chooseSource'),
+    quotes
+      ? t('koreader.file')
+      : service
+        ? t('import.choose', { source: service.label })
+        : t('import.chooseSource'),
   );
   fileInput.disabled = !!run || !service;
   picker.toggleClass('is-disabled', !!run || !service);

@@ -73,6 +73,8 @@ with the English interface.
 - **Goodreads and StoryGraph import inside Obsidian.** On the Import page choose the service and the exported CSV,
   map Goodreads shelves to your statuses and categories, check the preview and confirm. On a later Goodreads import,
   select books to mark as finished with their finish dates. Both services also support creating notes from a terminal.
+- **[KOReader highlights and comments](docs/IMPORT.md#import-koreader-highlights).** Choose quotes from a multi-book
+  JSON export on the Import page, or import a single book from its note. Both previews recognise earlier imports.
 - **StoryGraph export inside Obsidian.** Open **Export to StoryGraph** next to the import link in Statistics. Review
   the books and warnings, then download a CSV for the Goodreads import on StoryGraph. The export reads your vault locally.
 - **Seven interface languages**, chosen from the Obsidian language or from a setting.
@@ -127,7 +129,7 @@ stored in the repository; JavaScript queries are already turned on in the vault'
 | [docs/INSTALL.md](docs/INSTALL.md) | Installer options, installation by hand, updating, checking the download |
 | [docs/SETTINGS.md](docs/SETTINGS.md) | `Colophon/config.json`: language, folders, your own statuses, formats and categories |
 | [docs/NOTES.md](docs/NOTES.md) | Properties of a book note, current page, reading history, reading time, the template, summaries |
-| [docs/IMPORT.md](docs/IMPORT.md) | Importing from StoryGraph and Goodreads, exporting to StoryGraph, covers and the cover script |
+| [docs/IMPORT.md](docs/IMPORT.md) | StoryGraph and Goodreads imports, KOReader highlights, StoryGraph export and covers |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each release |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Project layout, checks, adding a language, building a release |
 | [SECURITY.md](SECURITY.md) | Reporting a vulnerability and using Colophon safely |

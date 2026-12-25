@@ -16,10 +16,10 @@ const loadRecommend = async () =>
 
 const readCode = (file) => app.vault.adapter.read(`${root}/${file}`);
 const loadStoryGraph = async () => new Function(await readCode('storygraph.js'))();
-const loadKoreader = async () =>
+const loadKoreader = async (core) =>
   new Function('markdownBody', 'loadSha256', await readCode('book/koreader.js'))(
     model.markdownBody,
-    async () => (await loadStoryGraph()).sha256Hex,
+    async () => (core ?? (await loadStoryGraph())).sha256Hex,
   );
 
 // The StoryGraph and Goodreads imports (shared with the command-line importers) are only needed here.
@@ -32,6 +32,9 @@ const loadImport = async () => {
     model,
     core,
     goodreads,
+    koreader: await loadKoreader(core),
+    quoteFormat,
+    readProperties,
     root,
     registry: window.colophonState,
   });
@@ -210,6 +213,48 @@ const showProblems = (container) => {
   }
 };
 
+const position = ({ chapter, page, location }) =>
+  joinList(
+    [chapter, page === '' ? String(location) : t('koreader.page', { page })].filter(Boolean),
+  );
+
+const quoteFormat = async () => ({
+  headings: await loadQuoteHeadings(),
+  quoteHeading: t('template.quotes'),
+  commentLabel: t('koreader.commentLabel'),
+  positionLabel: t('koreader.positionLabel'),
+  invalidNote: t('koreader.invalidNote'),
+  position,
+});
+
+const drawHighlights = (preview, result, onChange, disabled = false) => {
+  const { known, selected } = result;
+  if (result.skipped)
+    preview.createEl('p', { text: t('koreader.skipped', { count: result.skipped }) });
+  const highlights = preview.createEl('ul', { cls: 'book-detail__koreader-list' });
+  result.highlights.forEach((highlight) => {
+    const item = highlights.createEl('li');
+    const label = item.createEl('label');
+    const checkbox = label.createEl('input', { attr: { type: 'checkbox' } });
+    const imported = known.has(highlight.id);
+    checkbox.disabled = disabled || imported;
+    checkbox.checked = selected.has(highlight.id);
+    checkbox.addEventListener('change', () => onChange(highlight.id, checkbox.checked));
+    label.createSpan({ text: highlight.text });
+    if (imported) item.createDiv({ text: t('koreader.alreadyImported') });
+    const where = position(highlight);
+    for (const [label, value] of [
+      [t('koreader.commentLabel'), highlight.note],
+      [t('koreader.positionLabel'), where],
+    ]) {
+      if (!value.trim()) continue;
+      const detail = item.createDiv({ cls: 'book-detail__koreader-entry-detail' });
+      detail.createEl('strong', { text: label });
+      detail.createSpan({ text: value });
+    }
+  });
+};
+
 // ---- Vault helpers -------------------------------------------------------------------------
 
 const list = (x) => (x == null ? [] : Array.isArray(x) ? x : x.array ? x.array() : [x]);
@@ -261,18 +306,18 @@ const queueState = (state.readingQueue ??= { moving: false, views: new Map() });
 const { queuePosition } = model;
 
 const readOnly = Symbol();
-const readQueuePosition = async (file) => {
-  let position = null;
+const readProperties = async (file) => {
+  let data;
   try {
     await app.fileManager.processFrontMatter(file, (properties) => {
-      position = queuePosition(properties);
+      data = properties;
       // The callback reads current Properties. Throw before Obsidian serializes or writes YAML.
       throw readOnly;
     });
   } catch (error) {
     if (error !== readOnly) throw error;
   }
-  return position;
+  return data;
 };
 
 const snapshotQueue = async (before) => {
@@ -287,7 +332,7 @@ const snapshotQueue = async (before) => {
     let queue = queuePosition(app.metadataCache.getFileCache(file)?.frontmatter);
     // The cache can lag. Check queued notes and any new or changed file that could enter the queue.
     if (before && (queue !== null || queuedPaths.has(path) || before.files.get(path) !== version)) {
-      queue = await readQueuePosition(file);
+      queue = queuePosition(await readProperties(file));
     }
     if (queue !== null) entries.push({ path, file, queue, created: stat.ctime });
   }
@@ -375,6 +420,7 @@ return {
   loadImport,
   loadStoryGraph,
   loadKoreader,
-  loadQuoteHeadings,
+  quoteFormat,
+  drawHighlights,
   HISTORY_HEADING,
 };

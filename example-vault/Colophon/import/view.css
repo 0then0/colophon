@@ -141,6 +141,7 @@
   margin: 4px 0;
 }
 
+.ci-documents summary,
 .ci-result summary {
   cursor: pointer;
 }
@@ -257,6 +258,35 @@
   padding-left: 18px;
   font-size: 0.88em;
   color: var(--text-warning, var(--text-muted));
+}
+
+.ci-documents .ci-book-meta,
+.ci-documents .ci-book-file {
+  display: block;
+  margin-top: 4px;
+}
+
+.ci-documents .book-detail__koreader-list {
+  list-style: none;
+  padding-inline-start: 1em;
+  white-space: pre-wrap;
+}
+
+.ci-documents .book-detail__koreader-list label {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.ci-documents .book-detail__koreader-entry-detail {
+  font-size: 0.9em;
+  color: var(--text-muted);
+  margin: 4px 0 8px;
+}
+
+.ci-documents .book-detail__koreader-entry-detail strong {
+  display: block;
 }
 
 .ci-more {

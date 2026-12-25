@@ -302,7 +302,7 @@ Covers are ordinary image files that you provide; nothing downloads them for you
 [Settings](SETTINGS.md) and set the `cover` property of the book, by hand or in the edit form.
 
 The cover script needs Python 3.11 or newer and Pillow. Download `compress-book-covers.py` separately from
-[release v0.13.0](https://github.com/0then0/colophon/releases/tag/v0.13.0) or run it from a repository clone:
+[release v0.14.0](https://github.com/0then0/colophon/releases/tag/v0.14.0) or run it from a repository clone:
 
 ```bash
 # Dry run: prints what would be saved, changes nothing

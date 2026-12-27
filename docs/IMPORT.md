@@ -10,10 +10,42 @@ The importers work locally, and covers are [added by you](#covers). Earlier impo
 by `goodreads_id` for Goodreads and by `storygraph_id` or `storygraph_row` for StoryGraph. Inside Obsidian, the preview
 also flags possible duplicate editions by ISBN before creating new notes.
 
-To add [KOReader highlights](#import-koreader-highlights) to existing notes, open the Import page for several books
-or the book page for one book.
+Use the Import page to add [Kindle highlights](#import-kindle-highlights) or
+[KOReader highlights](#import-koreader-highlights) to existing book notes. For a single-book KOReader export,
+use the book page.
 
 To take your Colophon library to StoryGraph, use [Export to StoryGraph](#export-to-storygraph).
+
+## Import Kindle highlights
+
+1. Copy `My Clippings.txt` from the Kindle’s `documents` folder. Open `Books/Import` in Obsidian, select
+   **Kindle** and choose the file (up to 10 MB). Dataview reads it locally. No Kindle plugin or account is needed.
+2. Compare the original book header with the parsed title, author and note path. Colophon treats the final
+   parenthesized group as the author and keeps earlier parentheses and subtitles in the title. It keeps commas
+   within the name, so `Lake, Dana` and `Dana Lake` are different names.
+3. Expand a book to see the text, Kindle location and optional page. Select the highlights you want. All start
+   unchecked. **Close the preview** discards your choices without writing anything.
+4. Choose **Add selected quotes**. Colophon checks each match again and reads the current markers before
+   appending to [Quotes](#where-the-quotes-go). It preserves properties, manual quotes, comments and other
+   sections. If a match or the note’s properties change, or a write fails, the result lists the affected path.
+   Successful writes stay in place. Select the remaining highlights in the refreshed preview to retry.
+
+A book needs exactly one matching `type: book` note in the vault by title and author. Case and extra whitespace
+do not matter. Identical file headers group together. If distinct headers match the same note, both are
+skipped. You can inspect skipped books and the reasons in the preview.
+
+Use UTF-8 with or without a BOM and LF or CRLF line breaks. The text can span several lines in any language.
+The last entry needs no closing `==========` line. Only English highlight labels with a location are supported,
+including `Your Highlight at location 81`, `Your Highlight on Location 42-45`,
+`Your Highlight on page 12 | Location 42-45` and older `Highlight Loc. 1234-36` (1234-1236).
+The preview counts notes, bookmarks, empty highlights, missing or invalid locations (including page-only
+entries), unrecognized records and duplicates separately. If two entries share a block because the separator
+is missing, Colophon skips the block to keep text from different entries apart. Files with invalid UTF-8 are
+rejected before import.
+
+Keep the hidden `colophon:kindle` marker with each quote. It identifies the book, location and highlighted text
+independently of KOReader. A changed date, page number, file order or line ending does not create another quote.
+The same words at different locations remain separate choices.
 
 ## Import KOReader highlights
 
@@ -55,7 +87,8 @@ Highlights you left unchecked remain available in either preview.
 
 ## Import inside Obsidian
 
-The Import page needs only Dataview. For KOReader JSON, follow [Several books](#several-books).
+The Import page needs only Dataview. For Kindle, follow [Import Kindle highlights](#import-kindle-highlights).
+For KOReader JSON, follow [Several books](#several-books).
 For CSV files it uses the same Goodreads and StoryGraph conversion code as the terminal commands
 (`Colophon/goodreads.js` and `Colophon/storygraph.js`).
 

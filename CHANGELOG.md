@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Select highlights from a local Kindle `My Clippings.txt` file on the Import page. Review book matches and
+  add quotes with their Kindle locations and optional pages to existing notes. The importer supports English
+  highlight labels and skips duplicates.
+
 ## [0.14.0] - 2026-12-26
 
 ### Added

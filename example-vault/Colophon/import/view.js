@@ -26,7 +26,7 @@ const { shared, LIMITS, SERVICES } = engine;
 const PAGE = 50; // rows of a list shown at first and added by "Show more"
 
 const summary = (result) =>
-  result.service === 'KOReader'
+  result.added !== undefined
     ? t('koreader.summary', {
         count: result.added,
         books: result.updated.length,
@@ -48,12 +48,13 @@ const summary = (result) =>
 // again; it is closed when the note or the pane goes away.
 const views = (shared.views ??= new WeakMap());
 let entry = views.get(dv.container);
-if (!entry?.session.chooseQuote) {
+if (!entry?.services?.kindle) {
   // An update can replace the view while a session from the previous version is still open.
   entry?.detach?.();
   if (entry && shared.run?.session !== entry.session) entry.session.close();
   const container = dv.container;
   const created = {
+    services: SERVICES,
     detach: null,
     shown: {},
     open: new Set(),
@@ -171,7 +172,8 @@ fileInput.addEventListener('change', () => {
   fileInput.value = '';
   if (!file) return;
   entry.shown = {};
-  session.load({ name: file.name, size: file.size, read: () => file.text() });
+  const read = entry.chosen === 'kindle' ? () => file.arrayBuffer() : () => file.text();
+  session.load({ name: file.name, size: file.size, read });
 });
 const limits = root.createEl('p', { cls: 'ci-hint' });
 const csvLimits = t('import.limits', {
@@ -239,7 +241,7 @@ const drawResult = (result) => {
   group('import.result.created', result.created);
   group('import.result.updated', result.updated ?? []);
   group(
-    result.service === 'KOReader' ? 'koreader.changed' : 'import.result.changed',
+    result.added !== undefined ? 'koreader.changed' : 'import.result.changed',
     result.changed ?? [],
   );
   group('import.result.skipped', result.skipped ?? [], (book) =>
@@ -257,7 +259,7 @@ const drawResult = (result) => {
     box.createEl('p', { text: t('import.result.notAttempted', { count: result.notAttempted }) });
   }
   if (
-    result.service !== 'KOReader' &&
+    result.added === undefined &&
     result.created.length + (result.updated?.length ?? 0) < result.total
   )
     box.createEl('p', {
@@ -464,6 +466,8 @@ const notesOf = (plan) => {
 };
 
 const drawDocuments = (plan) => {
+  if (plan.skipped && Object.values(plan.skipped).some(Boolean))
+    body.createEl('p', { cls: 'ci-hint', text: t('kindle.skipped', plan.skipped) });
   const updateConfirm = () => {
     const count = [...plan.selected].reduce((n, id) => n + plan.updates.get(id).selected.size, 0);
     confirm.setText(t('koreader.confirm', { count }));
@@ -476,19 +480,23 @@ const drawDocuments = (plan) => {
         .map((name) => name.trim())
         .filter(Boolean),
     );
-    const details = book.reason ? null : li.createEl('details');
+    const details = book.reason && !book.header ? null : li.createEl('details');
     const header = details ? details.createEl('summary') : li;
     header.createSpan({
       cls: 'ci-book-title',
       text: authors ? t('stats.titleByAuthors', { title: book.title, authors }) : book.title,
     });
+    if (book.header)
+      header.createSpan({
+        cls: 'ci-book-meta ci-original',
+        text: t('kindle.header', { header: book.header }),
+      });
     if (book.path)
       header.createSpan({ cls: 'ci-book-file', text: t('import.knownNote', { path: book.path }) });
-    if (book.reason) li.createDiv({ cls: 'ci-book-meta', text: t(book.reason) });
-    if (!book.path) return;
-    const counts = header.createSpan({ cls: 'ci-book-meta' });
+    if (book.reason) header.createSpan({ cls: 'ci-book-meta', text: t(book.reason) });
+    const counts = book.path ? header.createSpan({ cls: 'ci-book-meta' }) : null;
     const updateCounts = () =>
-      counts.setText(
+      counts?.setText(
         t('koreader.counts', {
           fresh: book.fresh,
           known: book.highlights.length - book.fresh,
@@ -511,7 +519,7 @@ const drawDocuments = (plan) => {
           updateCounts();
           updateConfirm();
         },
-        !!shared.run,
+        !!shared.run || !!book.reason,
       );
       if (!book.highlights.length) preview.createEl('p', { text: t('koreader.empty') });
     };
@@ -537,7 +545,7 @@ const drawPreview = (plan) => {
   };
   fact(t('import.source'), plan.label);
   fact(t('import.file'), session.file.name);
-  if (plan.service === 'koreader') return drawDocuments(plan);
+  if (plan.books) return drawDocuments(plan);
   fact(t('import.library'), plan.library);
   fact(t('import.rows'), number(plan.rows));
 
@@ -685,18 +693,20 @@ function draw() {
     radio.checked = radio.value === entry.chosen;
     radio.disabled = !!run;
   }
-  const quotes = entry.chosen === 'koreader';
-  fileInput.accept = quotes
-    ? '.json,application/json'
-    : '.csv,text/csv,text/comma-separated-values';
-  limits.setText(quotes ? t('koreader.hint', { size: LIMITS.fileBytes / 1024 / 1024 }) : csvLimits);
-  pickerText.setText(
-    quotes
-      ? t('koreader.file')
-      : service
-        ? t('import.choose', { source: service.label })
-        : t('import.chooseSource'),
-  );
+  fileInput.accept = service?.accept ?? '.csv,text/csv,text/comma-separated-values';
+  const size = LIMITS.fileBytes / 1024 / 1024;
+  if (entry.chosen === 'kindle') {
+    limits.setText(t('kindle.hint', { size }));
+    pickerText.setText(t('kindle.file'));
+  } else if (entry.chosen === 'koreader') {
+    limits.setText(t('koreader.hint', { size }));
+    pickerText.setText(t('koreader.file'));
+  } else {
+    limits.setText(csvLimits);
+    pickerText.setText(
+      service ? t('import.choose', { source: service.label }) : t('import.chooseSource'),
+    );
+  }
   fileInput.disabled = !!run || !service;
   picker.toggleClass('is-disabled', !!run || !service);
   drawSettings(!!run);

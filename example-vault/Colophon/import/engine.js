@@ -10,6 +10,7 @@
 //   core      Colophon/storygraph.js, evaluated
 //   goodreads Colophon/goodreads.js, evaluated with core
 //   koreader  Colophon/book/koreader.js, evaluated
+//   parseKindle  Colophon/import/kindle.js, evaluated
 //   quoteFormat, readProperties  shared with the book page and reading queue
 //   root      vault path of the Colophon folder
 //   registry  an object shared by every import view of this Obsidian instance
@@ -22,6 +23,7 @@ const create = ({
   core,
   goodreads,
   koreader,
+  parseKindle,
   quoteFormat,
   readProperties,
   root,
@@ -74,7 +76,16 @@ const create = ({
         /^\d+$/.test(data?.goodreads_id) ? [data.goodreads_id] : goodreads.noteIdentities(text),
       plan: goodreads.plan,
     },
-    koreader: { label: 'KOReader' },
+    koreader: {
+      label: 'KOReader',
+      accept: '.json,application/json',
+      parseQuotes: (text) => koreader.parseExport(text, true),
+    },
+    kindle: {
+      label: 'Kindle',
+      accept: '.txt,text/plain',
+      parseQuotes: (text) => parseKindle(text, core.sha256Hex, koreader.bookKey),
+    },
   };
 
   const describe = (error) =>
@@ -265,9 +276,9 @@ const create = ({
     }
   };
 
-  const buildQuotes = async (text, library, headings) => {
-    const { documents } = await koreader.parseExport(text, true);
-    if (!documents) throw new ImportError('koreader');
+  const buildQuotes = async (service, text, library, headings) => {
+    const { documents, skipped } = await SERVICES[service].parseQuotes(text);
+    if (!documents) throw new ImportError(service);
     const wanted = new Set(documents.map(koreader.bookKey).filter(Boolean));
     const matches = new Map();
     const identities = new Map();
@@ -286,18 +297,19 @@ const create = ({
     const books = koreader.planDocuments(documents, matches);
     const updates = new Map();
     for (const book of books) {
-      if (!book.path) continue;
       const note = notes.get(book.path);
-      book.known = koreader.importedIds(note);
-      book.fresh = book.highlights.filter(({ id }) => !book.known.has(id)).length;
       book.selected = new Set();
+      book.known = note ? koreader.importedIds(note, service) : new Set();
+      if (!book.path) continue;
+      book.fresh = book.highlights.filter(({ id }) => !book.known.has(id)).length;
       if (book.reason) continue;
       book.yaml = frontmatter(note);
       updates.set(book.id, book);
     }
     return {
-      service: 'koreader',
-      label: SERVICES.koreader.label,
+      service,
+      label: SERVICES[service].label,
+      skipped,
       digest: core.sha256Hex(text),
       library,
       headings,
@@ -316,8 +328,8 @@ const create = ({
     if (text.length > LIMITS.fileBytes)
       throw new core.CsvError('tooLarge', { limit: LIMITS.fileBytes });
     const { catalog, library, headings } = await context();
-    if (choice.service === 'koreader') return buildQuotes(text, library, headings);
     const service = SERVICES[choice.service];
+    if (service.parseQuotes) return buildQuotes(choice.service, text, library, headings);
     const input = convert(core.parseCsv(text, { maxRecords: LIMITS.rows + 1 }), catalog, choice);
     const byIsbn = new Map();
     const properties = new Map();
@@ -413,7 +425,7 @@ const create = ({
   // Source and creation changes invalidate the whole preview. A changed update target
   // is skipped individually in write(), so other confirmed notes can still be saved.
   const signature = (plan) =>
-    plan.service === 'koreader'
+    SERVICES[plan.service].parseQuotes
       ? JSON.stringify([plan.service, plan.digest, plan.library, plan.headings])
       : JSON.stringify([
           plan.service,
@@ -454,7 +466,7 @@ const create = ({
   // Write one note at a time. Completed writes stay if the import stops.
   const write = async (plan, run, preview, { dirty, own }) => {
     const selected = [...preview.selected].map((id) => preview.updates.get(id));
-    const quotes = plan.service === 'koreader';
+    const quotes = !!SERVICES[plan.service].parseQuotes;
     const identitiesOf = SERVICES[plan.service].identities;
     const format = quotes ? await quoteFormat() : null;
     const result = {
@@ -573,6 +585,7 @@ const create = ({
       const { id, path } = book;
       const current = plan.updates.get(id);
       if (current?.path !== path) return false;
+      if (plan.service === 'kindle' && current.yaml !== book.yaml) return false;
       await refresh();
       const matches = byIdentity.get(id);
       const file = vault.getFileByPath(path);
@@ -687,7 +700,7 @@ const create = ({
   // ---- Sessions ------------------------------------------------------------------------------
   // A session is the state of one import view: the service, its options, the chosen file and its
   // preview. Any change of them builds a new preview, which has to be confirmed again.
-  //   source  { name, size, read() }: read() returns the text of the file as it is now
+  //   source  { name, size, read() }: current file text or, for Kindle, UTF-8 bytes
   //   finished(result)  called when a run of this session ends, even after the view was closed
   const pause = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -703,10 +716,18 @@ const create = ({
       Object.assign(session, { state, file: null, plan: null, error: null, stale: false });
     const choice = () => ({ service: session.service, options: session.options });
     const readSource = async () => {
+      let input;
       try {
-        return await source.read();
+        input = await source.read();
       } catch (error) {
         throw new ImportError('unreadable', { message: String(error?.message ?? error) });
+      }
+      if (session.service !== 'kindle' || typeof input === 'string') return input;
+      // File.text() silently substitutes replacement characters, changing both quotes and IDs.
+      try {
+        return new globalThis.TextDecoder('utf-8', { fatal: true }).decode(input);
+      } catch {
+        throw new ImportError('kindle');
       }
     };
 
@@ -843,7 +864,8 @@ const create = ({
         if (closed || shared.run?.session === session) return false;
         if (!Object.hasOwn(SERVICES, service)) return false;
         const changed = service !== session.service;
-        if (changed && (service === 'koreader' || session.service === 'koreader')) session.clear();
+        if (changed && (SERVICES[service].parseQuotes || SERVICES[session.service].parseQuotes))
+          session.clear();
         if (changed) session.shelves = null;
         session.options = { ...(options ?? (changed ? {} : session.options)) };
         session.service = service;
@@ -879,7 +901,7 @@ const create = ({
     shared,
     LIMITS,
     SERVICES: Object.fromEntries(
-      Object.entries(SERVICES).map(([name, { label }]) => [name, { label }]),
+      Object.entries(SERVICES).map(([name, { label, accept }]) => [name, { label, accept }]),
     ),
     createSession,
     subscribe(listener) {

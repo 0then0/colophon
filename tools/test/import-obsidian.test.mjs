@@ -1581,7 +1581,10 @@ const firstNote = bookNote('\n  - Jane Doe\n  - Alan Poe');
 const secondNote = bookNote('Marta Hill');
 const groupBooks = [documentOf('Alan Poe\nJane Doe'), documentOf('Marta Hill')];
 
-const previewGroup = async (documents = groupBooks, notes = {}) => {
+const previewGroup = (documents = groupBooks, notes = {}) =>
+  previewQuotes('koreader', groupSource(documents), notes);
+
+const previewQuotes = async (service, file, notes = {}) => {
   const vault = makeVault({ [firstPath]: firstNote, [secondPath]: secondNote, ...notes });
   const writes = [];
   vault.process = async ({ path }, change) => {
@@ -1596,8 +1599,8 @@ const previewGroup = async (documents = groupBooks, notes = {}) => {
   const lib = await load({ app: { vault, fileManager: vault.fileManager } }, 'Colophon', {});
   const engine = await lib.loadImport();
   const session = engine.createSession();
-  await session.configure({ service: 'koreader' });
-  await session.load(groupSource(documents));
+  await session.configure({ service });
+  await session.load(file);
   assert.equal(session.state, 'preview', JSON.stringify(session.error));
   const choose = (index, line, checked = true) => {
     const book = session.plan.books[index];
@@ -1782,4 +1785,279 @@ test('KOReader: single and group imports share markers, including ones added aft
   assert.equal(session.plan.books[0].fresh, 0);
   assert.equal(await importer.importQuotes(vault, file, single.highlights, format), 0);
   assert.equal(vault.files.get(firstPath).match(/<!-- colophon:koreader:/g).length, 2);
+});
+
+// ---- Kindle -----------------------------------------------------------------------------------
+
+const clipping = (header, metadata, text = 'Across the water.') =>
+  `${header}\n- ${metadata} | Added on Friday, 4 May 2018 09:00:00\n\n${text}`;
+const clippings = (...records) => records.join('\n==========\n');
+const kindleFile = (text) => source(Buffer.from(text), 'My Clippings.txt');
+const lake = 'Same title (Lake, Dana)';
+const hill = 'Same title (Marta Hill)';
+const lakeNote = bookNote('"Lake, Dana"');
+const previewKindle = (text, notes) =>
+  previewQuotes('kindle', kindleFile(text), { [firstPath]: lakeNote, ...notes });
+
+test('Kindle: BOM, CRLF, parenthesized subtitles and authors, multiline text and an unterminated last record', async () => {
+  const title = 'The Dock (Vol. 2): Low Tide';
+  const header = `${title} (Dana (D.) Lake)`;
+  const text = 'Мост и лодка.\n橋の上。\n\n[[Only text]]';
+  const input = clippings(
+    clipping(header, 'Your Highlight on page ix | location 1,230-1,234', text),
+    'Damaged record\n???\n\nNot a highlight.',
+    clipping(header, 'Highlight Loc. 1240-42'),
+    clipping(header, 'Your Highlight at location 1270'),
+    clipping(header, 'Highlight on Page 48 | Loc. 1280'),
+  );
+  const original = bookNote('Dana (D.) Lake').replace('Same title', JSON.stringify(title));
+  const { session, choose, vault, lib } = await previewKindle(
+    '\ufeff' + input.replaceAll('\n', '\r\n'),
+    { [firstPath]: original },
+  );
+  assert.equal(session.plan.skipped.invalid, 1);
+  const [book] = session.plan.books;
+  assert.equal(book.header, header);
+  assert.equal(book.title, title);
+  assert.equal(book.author, 'Dana (D.) Lake');
+  assert.equal(book.highlights[0].text, text);
+  assert.deepEqual(
+    book.highlights.map(({ page, location }) => [page, location]),
+    [
+      ['ix', '1230-1234'],
+      ['', '1240-1242'],
+      ['', '1270'],
+      ['48', '1280'],
+    ],
+  );
+  choose(0, 1);
+  assert.equal(await session.confirm(), 'done');
+  const saved = vault.files.get(firstPath);
+  assert.match(saved, /\*\*Position:\*\* Kindle Location 1230-1234 and Page ix/);
+  assert.doesNotMatch(saved, /\[\[Only text\]\]|Damaged|Across the water/);
+  const importer = await lib.loadKoreader();
+  assert.equal(
+    importer.quoteText(saved, {
+      start: { offset: saved.indexOf('> Мост') },
+      end: { offset: saved.indexOf('\n\n**Position') },
+    }),
+    text,
+  );
+});
+
+test('Kindle: report skips by reason and reject unrecognized files before confirmation', async () => {
+  const { session, writes } = await previewKindle(
+    clippings(
+      clipping(lake, 'Your Note at location 34'),
+      clipping(hill, 'Your Bookmark on page 2 | Location 7', ''),
+      clipping(lake, 'Highlight on Location 35', '   \n\t'),
+      clipping(lake, 'Your Highlight on page 35'),
+      clipping(lake, 'Your Highlight on Location 12-'),
+      clipping(lake, 'Your Highlight on Location 42-38'),
+      clipping(lake, 'Your Highlight on Location 8oops'),
+      'Broken',
+      '',
+    ),
+  );
+  assert.deepEqual(session.plan.skipped, {
+    notes: 1,
+    bookmarks: 1,
+    empty: 1,
+    position: 4,
+    invalid: 1,
+    duplicates: 0,
+  });
+  assert.deepEqual(session.plan.books, []);
+  assert.equal(await session.confirm(), 'idle');
+  for (const input of [
+    '',
+    'Books,Authors',
+    'List\n- Note that this is a draft.',
+    clipping(hill, 'Выделение на странице 2'),
+    Buffer.concat([
+      Buffer.from(clipping(hill, 'Your Highlight on Location 8')),
+      Buffer.from([0x92]),
+    ]),
+  ]) {
+    await session.load(kindleFile(input));
+    assert.equal(session.state, 'error');
+    assert.equal(session.error.code, 'kindle');
+    assert.equal(await session.confirm(), 'idle');
+  }
+  assert.deepEqual(writes, []);
+});
+
+test('Kindle: import a subset, count repeats by book, position and text, then add exactly one new highlight', async () => {
+  const one = clipping(lake, 'Your Highlight on page 5 | Location 90-92', 'Rain.\nRain again.');
+  const two = clipping(hill, 'Your Highlight on Location 90-92', 'Rain.\nRain again.');
+  const otherPosition = one.replace('90-92', '180');
+  const otherText = one.replace('Rain again.', 'Now sunshine.');
+  const duplicate = one.replace('2018', '2020');
+  const ambiguous = clipping('Same title (Another Author)', 'Highlight on Location 90');
+  const copy = bookNote('Another Author');
+  const input = clippings(one, two, otherPosition, otherText, duplicate, ambiguous);
+  const { session, engine, vault, choose, writes, lib } = await previewKindle(input, {
+    'A.md': copy,
+    'B.md': copy,
+  });
+  const [first, second, third] = session.plan.books;
+  assert.equal(first.fresh, 3);
+  assert.equal(second.fresh, 1);
+  assert.equal(third.reason, 'koreader.ambiguous');
+  assert.equal(session.plan.skipped.duplicates, 1);
+  assert.notEqual(first.highlights[0].id, second.highlights[0].id);
+  choose(0, 1);
+  choose(0, 2);
+  choose(0, 2, false);
+  choose(1, 1);
+  choose(2, 1);
+  assert.deepEqual(writes, []);
+  assert.equal(await session.confirm(), 'done');
+  assert.equal(engine.shared.last.added, 2);
+  assert.deepEqual(writes, [firstPath, secondPath]);
+  for (const [file, original] of [
+    [firstPath, lakeNote],
+    [secondPath, secondNote],
+  ]) {
+    const saved = vault.files.get(file);
+    assert.match(saved, /<!-- colophon:kindle:[a-f0-9]{64} -->/);
+    assert.equal(saved.replace(/<!-- colophon:kindle:[\s\S]+?(?=## Notes)/, ''), original);
+    assert.doesNotMatch(saved, /sunshine|Location 180/);
+    assert.equal((await lib.loadKoreader()).importedIds(saved).size, 0);
+  }
+  assert.equal(vault.files.get('A.md'), copy);
+  assert.equal(vault.files.get('B.md'), copy);
+  const later = clippings(
+    two,
+    otherText,
+    otherPosition,
+    duplicate.replace('on page 5 | Location', 'at location'),
+  ).replaceAll('\n', '\r\n');
+  await session.load(kindleFile(later));
+  assert.deepEqual(
+    session.plan.books.map((book) => [book.known.size, book.fresh]),
+    [
+      [1, 0],
+      [1, 2],
+    ],
+  );
+  choose(0, 1);
+  choose(1, 3);
+  assert.equal(await session.confirm(), 'idle');
+  await session.load(
+    kindleFile(clippings(later, clipping(lake, 'Your Highlight on Location 220'))),
+  );
+  assert.equal(session.plan.books[1].fresh, 3);
+  choose(1, 4);
+  session.clear();
+  assert.equal(await session.confirm(), 'idle');
+  assert.deepEqual(writes, [firstPath, secondPath]);
+});
+
+test('Kindle: distinct source headers claiming one note, missing authors and unmatched books cannot be selected', async () => {
+  const { session, choose, writes } = await previewKindle(
+    clippings(
+      ...[lake, lake.toLowerCase(), 'Same title', 'Same title (Someone Else)'].map((header) =>
+        clipping(header, 'Highlight on Location 1'),
+      ),
+    ),
+  );
+  assert.deepEqual(
+    session.plan.books.map((book) => book.reason),
+    ['koreader.conflict', 'koreader.conflict', 'koreader.noAuthor', 'koreader.noMatch'],
+  );
+  for (let i = 0; i < 4; i++) choose(i, 1);
+  assert.equal(await session.confirm(), 'idle');
+  await session.configure({ service: 'koreader' });
+  assert.equal(session.state, 'idle');
+  assert.deepEqual(writes, []);
+});
+
+test('Kindle: recheck the match and source-specific markers, isolate write failures and retry', async () => {
+  const input = clippings(
+    clipping(lake, 'Highlight on Location 5'),
+    clipping(hill, 'Highlight on Location 9'),
+    clipping(hill, 'Highlight on Location 15'),
+  );
+  const { vault, session, engine, choose, writes } = await previewKindle(input);
+  choose(0, 1);
+  choose(1, 1);
+  choose(1, 2);
+  vault.external(firstPath, bookNote('Changed author'));
+  const [seen, other] = session.plan.books[1].highlights;
+  const concurrent =
+    secondNote +
+    `\n<!-- colophon:kindle:${seen.id} -->\n\n> Edited.\n\n<!-- colophon:koreader:${other.id} -->\n\n> Other.\n`;
+  vault.faults.process = (path) => vault.files.set(path, concurrent);
+  assert.equal(await session.confirm(), 'done');
+  assert.deepEqual(engine.shared.last.changed, [firstPath]);
+  assert.deepEqual(writes, [secondPath]);
+  assert.equal(engine.shared.last.added, 1);
+  const saved = vault.files.get(secondPath);
+  assert.ok(saved.endsWith(concurrent.slice(concurrent.indexOf('## Notes'))));
+  assert.match(saved, /Kindle Location 15/);
+  assert.doesNotMatch(saved, /Kindle Location 9/);
+  vault.external(firstPath, lakeNote);
+  await session.load(kindleFile(clippings(input, clipping(hill, 'Highlight on Location 20'))));
+  vault.faults.process = (path) => {
+    if (path === firstPath) throw new Error('Write failed');
+  };
+  choose(0, 1);
+  choose(1, 3);
+  assert.equal(await session.confirm(), 'done');
+  assert.deepEqual(engine.shared.last.failed, [{ name: firstPath, message: 'Write failed' }]);
+  assert.deepEqual(engine.shared.last.updated, [secondPath]);
+  delete vault.faults.process;
+  choose(0, 1);
+  choose(1, 3);
+  assert.equal(await session.confirm(), 'done');
+  assert.deepEqual(writes, [secondPath, secondPath, firstPath]);
+  assert.deepEqual(
+    session.plan.books.map((book) => book.fresh),
+    [0, 0],
+  );
+});
+
+test('Kindle: changed properties require another preview even if the title and author still match', async () => {
+  const { session, engine, vault, choose, writes } = await previewKindle(
+    clipping(lake, 'Your Highlight at location 72'),
+  );
+  choose(0, 1);
+  const changed = lakeNote.replace('custom: keep', 'custom: edited');
+  vault.external(firstPath, changed);
+  assert.equal(await session.confirm(), 'done');
+  assert.deepEqual(engine.shared.last.changed, [firstPath]);
+  assert.deepEqual(writes, []);
+  assert.equal(vault.files.get(firstPath), changed);
+  choose(0, 1);
+  assert.equal(await session.confirm(), 'done');
+  assert.deepEqual(writes, [firstPath]);
+  assert.match(vault.files.get(firstPath), /custom: edited/);
+});
+
+test('Kindle: a missing separator cannot append a note from another book to a highlight', async () => {
+  const input = clippings(
+    clipping(
+      lake,
+      'Your Highlight on Location 3',
+      'A list.\n- Note that the tide is low.\n- Note on page layouts',
+    ),
+    clipping(lake, 'Your Highlight on Location 4') +
+      '\n' +
+      clipping(hill, 'Your Note at location 5', 'Private journal entry.'),
+    clipping(hill, 'Your Highlight at location 6', 'Next passage.'),
+  );
+  const { session, choose, vault } = await previewKindle(input);
+  assert.equal(session.plan.skipped.invalid, 1);
+  assert.deepEqual(
+    session.plan.books.map((book) => book.fresh),
+    [1, 1],
+  );
+  choose(0, 1);
+  choose(1, 1);
+  assert.equal(await session.confirm(), 'done');
+  assert.match(vault.files.get(firstPath), /Note that the tide is low/);
+  assert.match(vault.files.get(firstPath), /Note on page layouts/);
+  assert.doesNotMatch(vault.files.get(firstPath), /Private journal entry|Location 4/);
+  assert.match(vault.files.get(secondPath), /Next passage/);
 });

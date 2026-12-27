@@ -266,6 +266,10 @@
   margin-top: 4px;
 }
 
+.ci-documents .ci-original {
+  white-space: pre-wrap;
+}
+
 .ci-documents .book-detail__koreader-list {
   list-style: none;
   padding-inline-start: 1em;

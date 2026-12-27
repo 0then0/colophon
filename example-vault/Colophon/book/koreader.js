@@ -1,7 +1,7 @@
 // Loaded with model.markdownBody and the shared import digest. The schema is KOReader's JSON exporter,
 // target/json.lua and clip.lua at v2026.07.1. Export timestamps and device paths are file metadata.
 const VERSION = 'json/1.0.0';
-const MARKER = /^<!-- colophon:koreader:([a-f0-9]{64}) -->$/;
+const MARKER = /^<!-- colophon:(koreader|kindle):([a-f0-9]{64}) -->$/;
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isPosition = (value) => value == null || typeof value === 'string' || Number.isFinite(value);
 const isEntry = (entry) =>
@@ -104,8 +104,12 @@ const planDocuments = (documents, matches) => {
   return books;
 };
 
-const importedIds = (note) =>
-  new Set(Array.from(note.matchAll(new RegExp(MARKER.source, 'gm')), (match) => match[1]));
+const importedIds = (note, source = 'koreader') => {
+  const ids = new Set();
+  for (const [, service, id] of note.matchAll(new RegExp(MARKER.source, 'gm')))
+    if (service === source) ids.add(id);
+  return ids;
+};
 
 // Character references render as literal text. Escape line starts as well, so quotes and comments
 // cannot create lists, indented code, callouts, embeds, or Dataview fields or code blocks.
@@ -142,7 +146,7 @@ const quoteText = (note, { start, end }) => {
 const highlightMarkdown = (highlight, format) => {
   const position = format.position(highlight);
   return [
-    `<!-- colophon:koreader:${highlight.id} -->`,
+    `<!-- colophon:${highlight.source ?? 'koreader'}:${highlight.id} -->`,
     literalMarkdown(highlight.text, '> '),
     highlight.note.trim() && `**${format.commentLabel}:** ${literalMarkdown(highlight.note)}`,
     position && `**${format.positionLabel}:** ${literalMarkdown(position)}`,
@@ -248,7 +252,7 @@ const importQuotes = async (vault, file, selected, format, validate) => {
   try {
     await vault.process(file, (note) => {
       validate?.(note);
-      const seen = importedIds(note);
+      const seen = importedIds(note, selected[0].source);
       const newQuotes = selected.filter(({ id }) => {
         if (seen.has(id)) return false;
         seen.add(id);

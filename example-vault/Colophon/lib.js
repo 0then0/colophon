@@ -33,6 +33,7 @@ const loadImport = async () => {
     core,
     goodreads,
     koreader: await loadKoreader(core),
+    parseKindle: new Function(await readCode('import/kindle.js'))(),
     quoteFormat,
     readProperties,
     root,
@@ -213,10 +214,12 @@ const showProblems = (container) => {
   }
 };
 
-const position = ({ chapter, page, location }) =>
-  joinList(
-    [chapter, page === '' ? String(location) : t('koreader.page', { page })].filter(Boolean),
-  );
+const position = ({ source, chapter, page, location }) => {
+  const pageLabel = page === '' ? '' : t('koreader.page', { page });
+  if (source === 'kindle')
+    return joinList([t('kindle.location', { location }), pageLabel].filter(Boolean));
+  return joinList([chapter, pageLabel || String(location)].filter(Boolean));
+};
 
 const quoteFormat = async () => ({
   headings: await loadQuoteHeadings(),
@@ -243,6 +246,8 @@ const drawHighlights = (preview, result, onChange, disabled = false) => {
     label.createSpan({ text: highlight.text });
     if (imported) item.createDiv({ text: t('koreader.alreadyImported') });
     const where = position(highlight);
+    if (highlight.source === 'kindle')
+      checkbox.setAttribute('aria-label', `${highlight.text}\n${where}`);
     for (const [label, value] of [
       [t('koreader.commentLabel'), highlight.note],
       [t('koreader.positionLabel'), where],
